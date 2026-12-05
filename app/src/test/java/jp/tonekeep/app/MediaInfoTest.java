@@ -108,4 +108,16 @@ public class MediaInfoTest {
     private JSONObject format(String id, String vcodec, String acodec) throws Exception {
         return new JSONObject().put("format_id", id).put("ext", "webm").put("vcodec", vcodec).put("acodec", acodec);
     }
+    @org.junit.Test public void takesOnlyTrustedHttpsThumbnails() throws Exception {
+        var source = new org.json.JSONObject()
+                .put("title", "Fixture").put("webpage_url", "https://example.com/audio")
+                .put("thumbnail", "http://i.ytimg.com/cover")
+                .put("thumbnails", new org.json.JSONArray()
+                        .put(new org.json.JSONObject().put("url", "https://i1.sndcdn.com/cover.jpg"))
+                        .put(new org.json.JSONObject().put("url", "https://i.ytimg.com.example.net/cover")));
+        assertEquals("https://i1.sndcdn.com/cover.jpg", MediaInfo.parseTrack(source).thumbnail());
+        assertFalse(MediaInfo.isSearchThumbnail("https://user:password@i.ytimg.com/cover"));
+        assertFalse(MediaInfo.isSearchThumbnail("https://i.ytimg.com:8443/cover"));
+        assertFalse(MediaInfo.isSearchThumbnail("https://127.0.0.1/cover"));
+    }
 }

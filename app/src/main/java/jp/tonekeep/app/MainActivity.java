@@ -1,5 +1,7 @@
 package jp.tonekeep.app;
 
+import static jp.tonekeep.app.ToneTheme.*;
+
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -9,6 +11,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.content.res.ColorStateList;
 import android.text.TextUtils;
 import android.net.Uri;
@@ -44,8 +47,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public final class MainActivity extends Activity {
-    private static final int BG = 0xff121212, CARD = 0xff202020, MINT = 0xff1ed760,
-            TEXT = 0xfffafafa, MUTED = 0xffb3b3b3, BORDER = 0xff343434;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final String processId = "lookup-" + UUID.randomUUID();
@@ -53,6 +54,7 @@ public final class MainActivity extends Activity {
     private EditText input;
     private Spinner source;
     private LinearLayout body, results, actions;
+    private ScrollView pageScroll;
     private TextView status;
     private TextView selectionStatus;
     private LinearLayout searchTab, libraryTab, pitchTab;
@@ -147,15 +149,16 @@ public final class MainActivity extends Activity {
         LinearLayout header = row(); header.setPadding(dp(20), dp(4), dp(8), dp(4));
         header.addView(text("ToneKeep", 18, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(iconButton(UiIcon.Kind.MORE, "アプリの設定", this::appMenu)); root.addView(header);
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true);
-        body = column(); body.setPadding(dp(20), dp(14), dp(20), dp(20)); scroll.addView(body);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
+        pageScroll.setClipToPadding(false);
+        body = column(); pageScroll.addView(body);
+        root.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         actions = column(); actions.setPadding(dp(20), dp(6), dp(20), dp(6)); actions.setVisibility(View.GONE); root.addView(actions);
         player = new AudioPlayer(this, this::requestPreview, ()->{cancelListening();playingEntry=null;}, this::pauseListening); root.addView(player.view);
         lyricsUi = new LyricsUi(this,player,lyricsSaved,this::openFile);
         player.transport(this::movePlayback,this::refreshTransport,()->{if(playingEntry!=null)entryMenu(player.view,playingEntry);},this::sharePlaying);
         player.lyricsAction(()->{if(playingEntry!=null)lyricsUi.open(playingEntry);});
-        LinearLayout nav = row(); nav.setPadding(dp(12), dp(2), dp(12), dp(2));nav.setBackgroundColor(BG);
+        LinearLayout nav = row(); nav.setPadding(dp(9), dp(4), dp(9), dp(3)); nav.setBackgroundColor(BG);
         searchTab = navItem(UiIcon.Kind.SEARCH, "検索", "検索画面", v -> showSearch());
         libraryTab = navItem(UiIcon.Kind.LIBRARY, "ライブラリ", "ライブラリ", v -> showLibrary());
         pitchTab = navItem(UiIcon.Kind.KEY, "キー", "キー変更", v -> showPitch());
@@ -168,20 +171,24 @@ public final class MainActivity extends Activity {
         body.setPadding(dp(20),dp(14),dp(20),dp(20));
         actions.removeAllViews(); actions.setVisibility(View.GONE);
         library = false; pitchMode = false; tabs(); body.removeAllViews();
-        add(body, text("検索", 25, TEXT, true), 0, 12);
+        pageScroll.scrollTo(0, 0);
+        add(body, heading("検索"), 0, 16);
         source = new Spinner(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new String[]{"YouTube", "SoundCloud"});
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); source.setAdapter(adapter); source.setSelection(selectedSource);
-        source.setContentDescription("曲名の検索先。URL入力ではこの設定は使いません"); add(body, source, 0, 12);
+        source.setContentDescription("曲名の検索先"); source.setMinimumHeight(dp(48));
         input = new EditText(this); input.setSingleLine(true); input.setTextSize(16); input.setTextColor(TEXT); input.setHintTextColor(MUTED);
         input.setHint("曲名・URL"); input.setText(query); input.setPadding(dp(14), dp(8), dp(10), dp(8));
-        input.setBackground(round(CARD, 14, BORDER)); input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input.setBackground(round(CARD, 16, CARD)); input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
         input.setContentDescription("曲名、アーティスト名または音源ページのURL");
         LinearLayout searchRow = row(); searchRow.addView(input, new LinearLayout.LayoutParams(0, dp(52), 1));
         searchRow.addView(iconButton(UiIcon.Kind.SEARCH, "検索する", v -> search())); add(body, searchRow, 0, 8);
-        add(body, compactButton("プレイリスト", UiIcon.Kind.LIST, v -> loadPlaylist()), 0, 8);
+        LinearLayout searchOptions = row();
+        searchOptions.addView(source, new LinearLayout.LayoutParams(0, dp(48), 1));
+        searchOptions.addView(compactButton("プレイリスト", UiIcon.Kind.LIST, v -> loadPlaylist()));
+        add(body, searchOptions, 0, 9);
         input.setOnEditorActionListener((v, action, event) -> { if (action == EditorInfo.IME_ACTION_SEARCH) { search(); return true; } return false; });
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); progress.setIndeterminate(true);
         progress.setVisibility(busy ? View.VISIBLE : View.GONE); body.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
@@ -227,16 +234,11 @@ public final class MainActivity extends Activity {
         if (library || pitchMode || results == null) return;
         results.removeAllViews();
         status.setText(busy ? "読み込み中…" : items.isEmpty() ? (searched ? "見つかりませんでした" : "") : items.size() + "曲");
-        if (items.isEmpty() && !searched) {
-            ImageView empty = new ImageView(this); empty.setImageDrawable(new UiIcon(UiIcon.Kind.SEARCH, BORDER));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(56), dp(56)); p.gravity = Gravity.CENTER; p.topMargin = dp(48); p.bottomMargin = dp(16); results.addView(empty, p);
-            TextView hint = text("曲名・URLで検索", 14, MUTED, false); hint.setGravity(Gravity.CENTER); add(results, hint, 0, 8);
-        }
         if (busy) add(results, button("読み込みを中止", false, v -> {
             ++generation; if (request != null) request.cancel(true); YtDlpEngine.cancel(processId); setBusy(false); renderResults();
         }), 0, 12);
         if (!items.isEmpty()) {
-            selectionStatus = text(selected.size() + " / " + items.size(), 13, MINT, true);
+            selectionStatus = text(selected.size() + " / " + items.size(), 13, ACCENT, true);
             LinearLayout choices = row();
             choices.addView(selectionStatus, new LinearLayout.LayoutParams(0, -2, 1));
             choices.addView(button("全選択", false, v -> { for (MediaInfo.Track track : items) if (!track.live()) selected.add(track.url()); renderResults(); }), new LinearLayout.LayoutParams(0, -2, 1));
@@ -248,23 +250,29 @@ public final class MainActivity extends Activity {
             }), 0, 14);
         }
         for (MediaInfo.Track track : items.subList(0, Math.min(items.size(), visibleCount))) {
-            LinearLayout card = card();
             LinearLayout trackRow = row();
+            trackRow.setMinimumHeight(dp(72));
+            trackRow.setPadding(0, dp(6), 0, dp(6));
+            ImageView image = cover();
+            addCover(trackRow, image, 50);
+            ArtworkLoader.search(image, track.thumbnail(), 160);
             CheckBox check = new CheckBox(this); check.setContentDescription(track.title() + "を選択"); check.setTextColor(MUTED);
             check.setMinHeight(dp(48)); check.setChecked(selected.contains(track.url())); check.setEnabled(!track.live());
             check.setOnCheckedChangeListener((v, checked) -> {
                 if (checked) selected.add(track.url()); else selected.remove(track.url());
                 renderResults();
             });
-            trackRow.addView(check, new LinearLayout.LayoutParams(dp(40), dp(48)));
             LinearLayout names = column();
-            add(names, clipped(track.title(), 16, TEXT, true, 2), 0, 4);
-            if (!track.artist().isEmpty()) add(names, clipped(track.artist(), 12, MUTED, false, 1), 0, 4);
-            add(names, text(track.site() + " · " + MediaInfo.duration(track.duration()), 11, MUTED, false), 0, 0);
-            names.setOnClickListener(v -> details(track)); trackRow.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+            add(names, clipped(track.title(), 15, TEXT, true, 2), 0, 1);
+            String sourceName = track.artist().isBlank() ? track.site() : track.artist();
+            String subtitle = track.duration() > 0 ? sourceName + "  ·  " + MediaInfo.duration(track.duration()) : sourceName;
+            add(names, clipped(subtitle, 12, MUTED, false, 1), 0, 0);
+            names.setOnClickListener(v -> details(track));
+            image.setOnClickListener(v -> details(track));
+            trackRow.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+            trackRow.addView(check, new LinearLayout.LayoutParams(dp(48), dp(48)));
             trackRow.addView(iconButton(UiIcon.Kind.DOWNLOAD, "保存形式を選ぶ", v -> details(track)));
-            card.addView(trackRow);
-            add(results, card, 0, 12);
+            add(results, trackRow, 0, 1);
         }
         if (items.size() > visibleCount) add(results, button(getString(R.string.load_more_tracks, items.size() - visibleCount), false,
                 v -> { visibleCount += 40; renderResults(); }), 0, 8);
@@ -332,23 +340,30 @@ public final class MainActivity extends Activity {
         actions.removeAllViews(); actions.setVisibility(View.GONE);
         if (!library && !pitchMode && input != null) { query = input.getText().toString(); selectedSource = source.getSelectedItemPosition(); }
         library = true; pitchMode = false; tabs(); body.removeAllViews();
-        body.setPadding(0,0,0,dp(20));
-        LinearLayout hero=column();hero.setPadding(dp(20),dp(14),dp(20),dp(10));
-        hero.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xff2b3159,BG}));
-        add(hero,text("マイライブラリ",24,TEXT,true),0,8);
-        LinearLayout tools=row();TextView chip=text("保存した音源",12,TEXT,true);chip.setPadding(dp(14),dp(8),dp(14),dp(8));chip.setBackground(round(CARD,20,CARD));tools.addView(chip);
-        View spacer=new View(this);tools.addView(spacer,new LinearLayout.LayoutParams(0,1,1));
-        ImageButton playAll=iconButton(UiIcon.Kind.PLAY_SOLID,"ライブラリを再生",v->downloads.all().stream().filter(e->e.status().equals("complete")&&!e.contentUri().isBlank()).findFirst().ifPresentOrElse(this::openFile,()->toast("再生できる保存済み音源がありません")));
-        playAll.setImageDrawable(new UiIcon(UiIcon.Kind.PLAY_SOLID,BG));playAll.setBackground(round(MINT,50,MINT));tools.addView(playAll);hero.addView(tools);add(body,hero,0,10);
-        results = column();results.setPadding(dp(16),0,dp(8),0);body.addView(results); renderDownloads(true);
+        body.setPadding(dp(20), dp(14), dp(12), dp(20));
+        pageScroll.scrollTo(0, 0);
+        LinearLayout headingRow = row();
+        headingRow.addView(heading("ライブラリ"), new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton playAll = iconButton(UiIcon.Kind.PLAY_SOLID, "ライブラリを再生", v -> downloads.all().stream()
+                .filter(e -> e.status().equals("complete") && !e.contentUri().isBlank()).findFirst()
+                .ifPresentOrElse(this::openFile, () -> toast("再生できる保存済み音源がありません")));
+        playAll.setImageDrawable(new UiIcon(UiIcon.Kind.PLAY_SOLID, BG));
+        playAll.setBackground(ripple(ACCENT, 25, 0x26000000));
+        headingRow.addView(playAll);
+        add(body, headingRow, 0, 13);
+        results = column(); body.addView(results);
+        renderDownloads(true);
     }
     private void renderDownloads(boolean force) {
         List<DownloadStore.Entry> entries = downloads.recent(historyLimit);
         List<DownloadStore.Batch> batches = downloads.batches();
         String snapshot = batches.toString() + entries + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot() + (playingEntry==null?"":playingEntry.id()) + player.isPlaying(); if (!force && snapshot.equals(librarySnapshot)) return; librarySnapshot = snapshot;
         results.removeAllViews();
-        for (DownloadStore.Batch batch : batches) {
-            if (batch.total() < 2) continue;
+        List<DownloadStore.Batch> activeBatches = batches.stream()
+                .filter(batch -> batch.total() >= 2 && batch.queued() + batch.running() + batch.failed() > 0)
+                .collect(java.util.stream.Collectors.toList());
+        if (!activeBatches.isEmpty()) add(results, text("まとめて保存", 14, MUTED, true), 4, 8);
+        for (DownloadStore.Batch batch : activeBatches) {
             LinearLayout summary = card(), group = row(), names = column();
             add(names, clipped(batch.title(), 15, TEXT, true, 2), 0, 6);
             add(names, text("完了 " + batch.complete() + "/" + batch.total() + (batch.queued() > 0 ? " · 待機 " + batch.queued() : "") + (batch.failed() > 0 ? " · 失敗 " + batch.failed() : ""), 12, MUTED, false), 0, 0);
@@ -364,12 +379,21 @@ public final class MainActivity extends Activity {
             add(results, text("保存した音源はここに表示されます", 14, MUTED, false), 20, 16);
             add(results, compactButton("検索", UiIcon.Kind.SEARCH, v -> showSearch()), 0, 0);
         }
-        for (DownloadStore.Entry entry : entries) {
-            add(results, entryCard(entry), 0, 2);
-        }
+        showLibrarySection("処理中", entries, DownloadStore.Entry::active);
+        showLibrarySection("保存した音源", entries, entry -> entry.status().equals("complete"));
+        showLibrarySection("中止・失敗", entries, entry -> !entry.active() && !entry.status().equals("complete"));
         int remaining = downloads.count() - entries.size();
         if (remaining > 0) add(results, button(getString(R.string.load_more_history, remaining), false,
                 v -> { historyLimit += 80; renderDownloads(true); }), 0, 8);
+    }
+    private void showLibrarySection(String title, List<DownloadStore.Entry> entries,
+                                    java.util.function.Predicate<DownloadStore.Entry> filter) {
+        boolean shown = false;
+        for (DownloadStore.Entry entry : entries) {
+            if (!filter.test(entry)) continue;
+            if (!shown) { add(results, text(title, 14, MUTED, true), 7, 7); shown = true; }
+            add(results, entryCard(entry), 0, 2);
+        }
     }
     private void retry(DownloadStore.Entry entry) {
         try { begin(downloads.retry(entry)); if (pitchMode) renderPitchJobs(true); else renderDownloads(true); } catch (RuntimeException e) { toast(DownloadService.error(e)); }
@@ -382,7 +406,8 @@ public final class MainActivity extends Activity {
         body.setPadding(dp(20),dp(14),dp(20),dp(20));
         if (!library && !pitchMode && input != null) { query = input.getText().toString(); selectedSource = source.getSelectedItemPosition(); }
         library = false; pitchMode = true; tabs(); body.removeAllViews();
-        LinearLayout heading = row(); heading.addView(text("キー変更", 25, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
+        pageScroll.scrollTo(0, 0);
+        LinearLayout heading = row(); heading.addView(heading("キー変更"), new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(iconButton(UiIcon.Kind.INFO, "キー変更について", v -> new AlertDialog.Builder(this).setTitle("キー変更")
                 .setMessage("ボーカルと伴奏をまとめて変更します。テンポは変えず、原本を残して別ファイルに保存します。\n\n試聴は選んだ位置から20秒間。再生バーで位置を変えられます。キー・声質の変更後は短い準備を挟んで再生します。\n\nFLAC / WAVは24bit。MP3・AAC・Opus・Vorbisは非可逆圧縮、48kHz・ステレオで保存します。元の音質を超える変換ではありません。\n\nキー変更で音の質感が変わる場合があります。声質保持は楽器にも作用します。一時ファイル用の空き容量が必要です。処理は端末内で実行します。")
                 .setPositiveButton("閉じる", null).show())); add(body, heading, 0, 8);
@@ -402,7 +427,7 @@ public final class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(0, -2, 1));
         pickers.addView(compactButton("ライブラリ", UiIcon.Kind.LIBRARY, v -> showLibrary()), new LinearLayout.LayoutParams(0, -2, 1));
         sourceCard.addView(pickers); add(body, sourceCard, 0, 8);
-        TextView key = text(keyLabel(), 42, MINT, true); key.setGravity(Gravity.CENTER);
+        TextView key = text(keyLabel(), 42, ACCENT, true); key.setGravity(Gravity.CENTER);
         SeekBar slider = new SeekBar(this); slider.setMax(24); slider.setProgress(pitchSemitones + 12); slider.setMinHeight(dp(48));
         slider.setContentDescription("キー変更。マイナス12からプラス12半音");
         Button export = button("保存", true, v -> {
@@ -435,7 +460,7 @@ public final class MainActivity extends Activity {
         add(body, steps, 0, 0);
         TextView unit = text("半音", 12, MUTED, false); unit.setGravity(Gravity.CENTER); add(body, unit, 0, 0);
         add(body, slider, 0, 6);
-        CheckBox formants = new CheckBox(this); formants.setText(R.string.pitch_formants); formants.setTextSize(13); formants.setTextColor(MUTED); formants.setMinHeight(dp(48));
+        android.widget.Switch formants = new android.widget.Switch(this); formants.setText(R.string.pitch_formants); formants.setTextSize(13); formants.setTextColor(MUTED); formants.setMinHeight(dp(48));
         formants.setChecked(pitchFormants); formants.setOnCheckedChangeListener((v, checked) -> { pitchFormants = checked; pitchEdited(); });
         Spinner output = new Spinner(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, PitchSettings.FORMAT_LABELS) {
@@ -597,12 +622,16 @@ public final class MainActivity extends Activity {
         String title = entry.pitchJob() ? entry.title().replaceFirst(" \\[キー [^\\]]+\\]$", "") : entry.title();
         TrackMetadata metadata = new TrackMetadata.Store(this).find(entry.id(),entry.contentUri());
         if (metadata != null && !metadata.title().isBlank()) title = metadata.title();
-        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackground(round(0xff29343c,4,0xff29343c));image.setClipToOutline(true);image.setImageDrawable(new UiIcon(UiIcon.Kind.MUSIC,MUTED));image.setContentDescription(metadata==null?"ジャケット未取得":metadata.imageLabel()+" · "+metadata.album());
-        LinearLayout.LayoutParams cover=new LinearLayout.LayoutParams(dp(56),dp(56));cover.setMargins(0,0,dp(12),0);line.addView(image,cover);if(metadata!=null&&!metadata.artwork().isBlank())ArtworkLoader.load(image,metadata.artwork());
+        ImageView image = cover();
+        addCover(line, image, 56);
+        if (entry.status().equals("complete")) {
+            ArtworkLoader.saved(image, metadata == null ? "" : metadata.artwork(), entry.contentUri(), 192, b -> { });
+        }
         boolean current=playingEntry!=null&&playingEntry.id().equals(entry.id())&&player.view.getVisibility()==View.VISIBLE;
-        add(names, clipped(title, 16, current?MINT:TEXT, false, 1), 0, 4);
+        add(names, clipped(title, 15, current ? ACCENT : TEXT, true, 2), 0, 2);
         String artist=metadata==null||metadata.artist().isBlank()?entry.pitchJob()?"キー変更した音源":"保存した音源":metadata.artist();
-        if(entry.pitchJob())artist+=" · キー "+(entry.semitones()>0?"+":"")+entry.semitones();
+        if (entry.pitchJob()) artist += " · キー " + (entry.semitones()>0 ? "+" : "") + entry.semitones();
+        else if (metadata != null && !metadata.album().isBlank()) artist += " · " + metadata.album();
         add(names,clipped(artist,12,MUTED,false,1),0,0);
         String state = switch (entry.status()) { case "complete" -> "保存済み"; case "queued" -> "待機中"; case "running", "publishing" -> "処理中 " + entry.progress() + "%"; case "cancelled" -> "中止"; default -> "失敗"; };
         if(!entry.status().equals("complete"))add(names,clipped(state,11,entry.status().equals("failed")?0xfff6ae91:MUTED,false,1),3,0);
@@ -624,10 +653,12 @@ public final class MainActivity extends Activity {
     private void tintNav(LinearLayout item, boolean active) {
         int color = active ? TEXT : MUTED;
         ((ImageView) item.getChildAt(0)).getDrawable().setTint(color);
-        ((TextView) item.getChildAt(1)).setTextColor(color); item.setBackgroundColor(BG); item.setSelected(active);
+        ((TextView) item.getChildAt(1)).setTextColor(color);
+        item.setBackground(ripple(active ? CARD : Color.TRANSPARENT, 17, 0x22ffffff));
+        item.setSelected(active);
     }
     private LinearLayout navItem(UiIcon.Kind kind, String label, String description, View.OnClickListener click) {
-        LinearLayout nav = column(); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(6), dp(8), dp(6), dp(8)); nav.setMinimumHeight(dp(64));
+        LinearLayout nav = column(); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(6), dp(8), dp(6), dp(8)); nav.setMinimumHeight(dp(57));
         ImageView icon = new ImageView(this); icon.setImageDrawable(new UiIcon(kind, MUTED)); nav.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
         TextView text = text(label, 11, MUTED, false); text.setGravity(Gravity.CENTER); nav.addView(text);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -636,7 +667,7 @@ public final class MainActivity extends Activity {
     private ImageButton iconButton(UiIcon.Kind kind, String description, View.OnClickListener click) {
         ImageButton button = new ImageButton(this); button.setImageDrawable(new UiIcon(kind, MUTED)); button.setPadding(dp(12), dp(12), dp(12), dp(12));
         button.setScaleType(ImageView.ScaleType.FIT_CENTER); button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        button.setBackground(round(Color.TRANSPARENT, 12, Color.TRANSPARENT)); button.setContentDescription(description); button.setTooltipText(description); button.setOnClickListener(click); return button;
+        button.setBackground(ripple(Color.TRANSPARENT, 18, 0x22ffffff)); button.setContentDescription(description); button.setTooltipText(description); button.setOnClickListener(click); return button;
     }
     private Button compactButton(String label, UiIcon.Kind kind, View.OnClickListener click) {
         Button button = button(label, false, click); UiIcon icon = new UiIcon(kind, MUTED); icon.setBounds(0, 0, dp(18), dp(18));
@@ -660,10 +691,33 @@ public final class MainActivity extends Activity {
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setMinHeight(dp(48)); b.setMinimumHeight(dp(48)); b.setPadding(dp(12), dp(8), dp(12), dp(8));
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[]{-android.R.attr.state_enabled}, round(BORDER, 12, BORDER));
-        background.addState(new int[]{android.R.attr.state_pressed}, round(primary ? Color.rgb(151, 217, 177) : CARD, 12, BORDER));
-        background.addState(new int[]{}, round(primary ? MINT : BG, 12, primary ? MINT : BORDER));
+        background.addState(new int[]{android.R.attr.state_pressed}, round(primary ? 0xffc8c5e5 : CARD, 12, BORDER));
+        background.addState(new int[]{}, round(primary ? ACCENT : CARD, 14, primary ? ACCENT : CARD));
         b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{MUTED, primary ? BG : MUTED}));
         b.setBackground(background); b.setOnClickListener(listener); return b;
+    }
+    private TextView heading(String label) {
+        TextView heading = text(label, 33, TEXT, true);
+        heading.setAccessibilityHeading(true);
+        return heading;
+    }
+    private ImageView cover() {
+        ImageView image = new ImageView(this);
+        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setBackground(round(CARD, 10, CARD));
+        image.setClipToOutline(true);
+        image.setImageDrawable(new UiIcon(UiIcon.Kind.MUSIC, MUTED));
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return image;
+    }
+    private void addCover(LinearLayout row, ImageView image, int size) {
+        LinearLayout.LayoutParams cover = new LinearLayout.LayoutParams(dp(size), dp(size));
+        cover.setMarginEnd(dp(11));
+        row.addView(image, cover);
+    }
+    private RippleDrawable ripple(int fill, int radius, int touch) {
+        return new RippleDrawable(ColorStateList.valueOf(touch), round(fill, radius, fill),
+                round(Color.WHITE, radius, Color.WHITE));
     }
     private GradientDrawable round(int fill, int radius, int stroke) { GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setCornerRadius(dp(radius)); d.setStroke(dp(1), stroke); return d; }
     private void add(LinearLayout parent, View child, int top, int bottom) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(0, dp(top), 0, dp(bottom)); parent.addView(child, p); }

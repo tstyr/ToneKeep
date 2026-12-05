@@ -57,13 +57,13 @@ public class PlaylistScreenTest {
             assertFalse(find(root, export).isEnabled());
             description(root, "半音上げる").performClick(); description(root, "半音上げる").performClick();
             assertTrue(find(root, export).isEnabled());
-            widget(root, CheckBox.class).setChecked(false);
+            widget(root, android.widget.Switch.class).setChecked(false);
             widget(root, Spinner.class).setSelection(1);
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             controller.recreate();
             root = controller.get().findViewById(android.R.id.content);
             assertEquals(14, widget(root, SeekBar.class).getProgress());
-            assertFalse(widget(root, CheckBox.class).isChecked());
+            assertFalse(widget(root, android.widget.Switch.class).isChecked());
             assertEquals(1, widget(root, Spinner.class).getSelectedItemPosition());
             assertTrue(find(root, export).isEnabled());
             for (int i = 0; i < 30; i++) description(root, "半音下げる").performClick();

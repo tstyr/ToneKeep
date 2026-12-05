@@ -84,7 +84,7 @@ final class MetadataHttp {
     private static void sleep(long ms,long deadline) throws Exception {if(ms>=remaining(deadline))throw new SocketTimeoutException();Thread.sleep(ms);check(deadline);}
     private static long remaining(long deadline) throws SocketTimeoutException {long value=deadline-SystemClock.elapsedRealtime();if(value<=0)throw new SocketTimeoutException();return value;}
     private static void check(long deadline) throws Exception {if(Thread.currentThread().isInterrupted())throw new InterruptedException("中止しました");remaining(deadline);}
-    private static void validate(URL url) throws IOException {if(!url.getProtocol().equals("https")||!allowed(url.getHost().toLowerCase(Locale.ROOT)))throw new IOException("対応していない情報取得先または転送先です（HTTPSのみ対応）");}
+    private static void validate(URL url) throws IOException {if(!url.getProtocol().equals("https")||url.getUserInfo()!=null||(url.getPort()!=-1&&url.getPort()!=443)||!allowed(url.getHost().toLowerCase(Locale.ROOT)))throw new IOException("対応していない情報取得先または転送先です（HTTPSのみ対応）");}
     private static String message(String host,int code,long retry){
         String name=provider(host),wait=retry>0?retry+"秒以上待ってから再試行してください。":"しばらく待ってから再試行してください。";
         if(code==503)return name+"が一時的に混雑・停止しています（HTTP 503）。"+wait;

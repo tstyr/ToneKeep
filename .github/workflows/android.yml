@@ -3,6 +3,7 @@ name: Android APK
 on:
   push:
     branches: [main, feature/offline-ai-lyrics]
+    tags: ['android-v*']
   pull_request:
   workflow_dispatch:
 
@@ -34,7 +35,7 @@ jobs:
       - name: Install Android platform
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Keep the offline preview application ID
-        if: github.ref == 'refs/heads/feature/offline-ai-lyrics'
+        if: github.ref == 'refs/heads/feature/offline-ai-lyrics' || startsWith(github.ref, 'refs/tags/android-v')
         run: echo 'ORG_GRADLE_PROJECT_offlineVerification=true' >> "$GITHUB_ENV"
       - name: Test, lint and build APK
         run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
@@ -56,8 +57,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ToneKeep-apk-${{ github.run_number }}
-          path: dist/*
+          path: |
+            dist/ToneKeep-preview.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
       - name: Upload verification reports
         if: always()
@@ -94,7 +98,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Keep the offline preview application ID
-        if: github.ref == 'refs/heads/feature/offline-ai-lyrics'
+        if: github.ref == 'refs/heads/feature/offline-ai-lyrics' || startsWith(github.ref, 'refs/tags/android-v')
         run: echo 'ORG_GRADLE_PROJECT_offlineVerification=true' >> "$GITHUB_ENV"
       - name: Fetch verified model for offline JNI smoke test (test APK only)
         run: python3 scripts/fetch_lyrics_test_model.py
@@ -122,49 +126,25 @@ jobs:
             app/build/outputs/androidTest-results/
 
   publish:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/offline-ai-lyrics')
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'android-v')
     needs: [build, android-device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: ToneKeep-apk-${{ github.run_number }}
           path: dist
-      - name: Publish downloadable APK
+      - name: Publish Android preview
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BUILD_NUMBER: ${{ github.run_number }}
-          BUILD_ATTEMPT: ${{ github.run_attempt }}
-          COMMIT_SHA: ${{ github.sha }}
+          TAG: ${{ github.ref_name }}
         run: |
-          cat > notes.md <<'NOTES'
-          Android 10以降に対応した検証版です。
-
-          Assetsの **ToneKeep-preview.apk** をAndroid端末でダウンロードして開いてください。
-          曲名検索 → 音源を選ぶ → 形式・容量を確認 → ダウンロード、の順に使えます。
-          保存先は「ダウンロード / ToneKeep」です。
-          一括保存は「プレイリストURLを入力 → プレイリスト → 全選択 → 保存」です。
-          グループごとの一括中止・失敗した曲だけの再試行に対応します。
-          「キー変更」で端末の音声ファイル、または保存済みの音源を選ぶと、テンポを保って−12〜＋12半音へ変更できます。
-          ボーカルと伴奏をまとめて処理し、原本を残してFLAC／WAV（24bit）、MP3、M4A/AAC、Opus、Ogg/Vorbisで保存します。
-          1.5版では保存前の20秒試聴と、再生・一時停止・シークができるアプリ内プレーヤーを追加しました。試聴中にキーや声質を変更でき、曲の好きな位置を選べます。
-
-          曲名検索はYouTube / SoundCloud、URL入力はyt-dlpの対応サイトに対応します。
-          元の音声形式を優先します。音質は配信元の音源が上限です。
-          保存・利用する権利のあるコンテンツに使用してください。
-          Spotify音源の直接保存・Spotifyプレイリストの取り込みは非対応です。
-          yt-dlp・FFmpeg・QuickJSを同梱しているためAPKの容量が大きくなっています。
-          このAPKは公開テスト鍵で署名した検証版です。
-          歌詞の取得・行/単語のなぞり同期・端末内AI照合、再生通知とバックグラウンド再生を追加しています。
-          歌詞・曲情報取得の待機と再試行、アルバムの表示更新を修正しました。画像が取れない場合も曲情報は保存します。
-          取得先の停止・混雑（HTTP 503等）は取得元名と理由を表示します。サービス停止中は取得できない場合があります。
-          Galaxy / Android 17での通知の外観、画面消灯中の再生と省電力設定の影響は未検証です。
-          feature/offline-ai-lyrics版のアプリIDは jp.tonekeep.app.offlineverify です。
-          AI歌詞は実験機能です。モデルは別途取得し、以後の解析は端末内で行います。歌唱の誤認識・同期ずれがあり、強制アライメントとボーカル分離は未実装です。
-          NOTES
-          gh release create "preview-${BUILD_NUMBER}-${BUILD_ATTEMPT}" dist/* \
-            --repo "$GH_REPO" --target "$COMMIT_SHA" \
-            --title "ToneKeep Preview #${BUILD_NUMBER}" --prerelease --notes-file notes.md
+          [[ "$TAG" =~ ^android-v[0-9]+[.][0-9]+[.][0-9]+-preview[.][0-9]+$ ]]
+          version="${TAG#android-v}"
+          grep -Fq "versionName '${version%-preview.*}'" app/build.gradle
+          sed "s/{tag}/$TAG/g" .github/release-notes/android.md > release-notes.md
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" dist/ToneKeep-preview.apk dist/SHA256SUMS.txt --verify-tag --prerelease --title "ToneKeep Android $version" --notes-file release-notes.md

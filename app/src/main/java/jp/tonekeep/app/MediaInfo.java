@@ -12,7 +12,12 @@ import java.util.Locale;
 /** Pure metadata and input parsing, independent of Android and the native runtime. */
 public final class MediaInfo {
     public record Track(String id, String title, String artist, String url, String site, long duration,
-                        boolean live, List<Format> formats) { }
+                        boolean live, List<Format> formats, String thumbnail) {
+        public Track(String id, String title, String artist, String url, String site, long duration,
+                     boolean live, List<Format> formats) {
+            this(id, title, artist, url, site, duration, live, formats, "");
+        }
+    }
     public record Collection(String title, List<Track> tracks, int unavailable, int duplicates) { }
     public record Format(String id, String extension, String codec, double bitrate, long size, int sampleRate) {
         public String label() {
@@ -94,7 +99,27 @@ public final class MediaInfo {
         url = webUrl(url);
         String artist = object.optString("artist", object.optString("uploader", object.optString("channel", "")));
         return new Track(id, object.optString("title", id), artist, url, site, object.optLong("duration", 0),
-                object.optBoolean("is_live"), formats(object.optJSONArray("formats")));
+                object.optBoolean("is_live"), formats(object.optJSONArray("formats")), thumbnail(object));
+    }
+    private static String thumbnail(JSONObject track) {
+        String primary = track.optString("thumbnail");
+        if (isSearchThumbnail(primary)) return primary;
+        JSONArray options = track.optJSONArray("thumbnails");
+        if (options != null) for (int i = options.length() - 1; i >= 0; i--) {
+            JSONObject image = options.optJSONObject(i);
+            if (image != null && isSearchThumbnail(image.optString("url"))) return image.optString("url");
+        }
+        return "";
+    }
+    static boolean isSearchThumbnail(String value) {
+        if (value == null || value.isBlank() || value.length() > 4096) return false;
+        try {
+            URI uri = URI.create(value);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null
+                    || (uri.getPort() != -1 && uri.getPort() != 443) || uri.getHost() == null) return false;
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
+            return host.endsWith(".ytimg.com") || host.endsWith(".sndcdn.com");
+        } catch (IllegalArgumentException ignored) { return false; }
     }
     public static List<Format> formats(JSONArray array) {
         List<Format> result = new ArrayList<>();
