@@ -19,6 +19,12 @@ __pycache__/
 .env.*
 !.env.example
 credentials.json
+cookies.txt
+*.apk
+*.aab
+*.apks
+*.db-shm
+*.db-wal
 secrets.properties
 gradle-local.properties
 device-verification/

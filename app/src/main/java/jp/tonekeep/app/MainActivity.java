@@ -165,7 +165,10 @@ public final class MainActivity extends Activity {
         nav.addView(searchTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(libraryTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(pitchTab, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(nav); setContentView(root); showSearch();
+        root.addView(nav);
+        setContentView(root);
+        root.post(() -> lightSystemBarIcons(getWindow()));
+        showSearch();
     }
     private void showSearch() {
         body.setPadding(dp(20),dp(14),dp(20),dp(20));

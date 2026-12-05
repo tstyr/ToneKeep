@@ -94,16 +94,15 @@ final class AudioPlayer implements AutoCloseable {
         sheetArt=cover(true);LinearLayout.LayoutParams artParams=new LinearLayout.LayoutParams(-1,-2);artParams.gravity=Gravity.CENTER_HORIZONTAL;artParams.setMargins(dp(4),dp(14),dp(4),dp(24));content.addView(sheetArt,artParams);
         LinearLayout info=row();LinearLayout names=column();sheetTitle=text("",26,TEXT,true);sheetTitle.setMaxLines(2);sheetArtist=text("",15,0xffd3d0cf,false);names.addView(sheetTitle);LinearLayout.LayoutParams artistParams=new LinearLayout.LayoutParams(-1,-2);artistParams.topMargin=dp(5);names.addView(sheetArtist,artistParams);info.addView(names,new LinearLayout.LayoutParams(0,-2,1));
         saved=new ImageView(context);saved.setImageDrawable(new UiIcon(UiIcon.Kind.CHECK,BG));saved.setPadding(dp(5),dp(5),dp(5),dp(5));saved.setBackground(round(ACCENT,50));saved.setContentDescription("端末に保存済み");LinearLayout.LayoutParams savedParams=new LinearLayout.LayoutParams(dp(28),dp(28));savedParams.leftMargin=dp(12);info.addView(saved,savedParams);content.addView(info);
-        seek=new SeekBar(context);seek.setContentDescription("再生位置");seek.setPadding(0,dp(10),0,0);seek.setProgressTintList(ColorStateList.valueOf(TEXT));seek.setThumbTintList(ColorStateList.valueOf(TEXT));seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x557f7f7f));content.addView(seek,new LinearLayout.LayoutParams(-1,dp(42)));
+        seek=new SeekBar(context);seek.setContentDescription("再生位置");seek.setPadding(dp(8),dp(10),dp(8),0);seek.setProgressTintList(ColorStateList.valueOf(TEXT));seek.setThumbTintList(ColorStateList.valueOf(TEXT));seek.setProgressBackgroundTintList(ColorStateList.valueOf(0x557f7f7f));content.addView(seek,new LinearLayout.LayoutParams(-1,dp(42)));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){@Override public void onProgressChanged(SeekBar bar,int value,boolean user){if(user)currentTime.setText(clock(value));}@Override public void onStartTrackingTouch(SeekBar b){dragging=true;}@Override public void onStopTrackingTouch(SeekBar b){dragging=false;seekTo(b.getProgress());}});
         LinearLayout times=row();currentTime=text("0:00",12,0xffd1caca,false);endTime=text("0:00",12,0xffd1caca,false);endTime.setGravity(Gravity.END);times.addView(currentTime,new LinearLayout.LayoutParams(0,-2,1));times.addView(endTime);content.addView(times);
         LinearLayout controls=row();controls.setGravity(Gravity.CENTER);controls.setPadding(0,dp(14),0,dp(12));
         shuffle=icon(UiIcon.Kind.SHUFFLE,"シャッフル",TEXT,48,v->{core.options(!shuffled,repeatMode);optionsChanged.run();update();});previous=icon(UiIcon.Kind.PREVIOUS,"前の曲",TEXT,48,v->{if(position()>3000)seekTo(0);else navigate.accept(-1);});
         fullPlay=icon(UiIcon.Kind.PLAY_SOLID,"再生・一時停止",BG,72,v->toggle());fullPlay.setPadding(dp(22),dp(22),dp(22),dp(22));fullPlay.setBackground(round(TEXT,50));
         next=icon(UiIcon.Kind.NEXT,"次の曲",TEXT,48,v->navigate.accept(1));repeat=icon(UiIcon.Kind.REPEAT,"リピート",TEXT,48,v->{core.options(shuffled,(repeatMode+1)%3);optionsChanged.run();update();});
-        controls.addView(shuffle);controls.addView(previous,new LinearLayout.LayoutParams(0,dp(48),1));controls.addView(fullPlay);controls.addView(next,new LinearLayout.LayoutParams(0,dp(48),1));controls.addView(repeat);content.addView(controls);
-        LinearLayout extras=row();extras.setGravity(Gravity.END);shareButton=icon(UiIcon.Kind.SHARE,"音源を共有",TEXT,48,v->{sheet.dismiss();share.run();});extras.addView(shareButton);content.addView(extras);
-        lyricCard=column();lyricCard.setPadding(dp(14),dp(8),dp(14),dp(12));lyricCard.setBackground(round(mix(accent,BG,.5f),12));LinearLayout lyricHeader=row();TextView lyricLabel=text("歌詞",17,TEXT,true);lyricHeader.addView(lyricLabel,new LinearLayout.LayoutParams(0,-2,1));lyricExpand=icon(UiIcon.Kind.EXPAND,"歌詞を拡大",TEXT,48,v->expandLyrics());lyricHeader.addView(lyricExpand);lyricCard.addView(lyricHeader);
+        controls.addView(shuffle);addTrackStep(controls,previous);controls.addView(fullPlay);addTrackStep(controls,next);controls.addView(repeat);content.addView(controls);
+        lyricCard=column();lyricCard.setPadding(dp(14),dp(8),dp(14),dp(12));lyricCard.setBackground(round(mix(accent,BG,.5f),12));LinearLayout lyricHeader=row();TextView lyricLabel=text("歌詞",17,TEXT,true);lyricHeader.addView(lyricLabel,new LinearLayout.LayoutParams(0,-2,1));lyricExpand=icon(UiIcon.Kind.EXPAND,"歌詞を拡大",TEXT,48,v->expandLyrics());lyricHeader.addView(lyricExpand);shareButton=icon(UiIcon.Kind.SHARE,"音源を共有",TEXT,48,v->{sheet.dismiss();share.run();});lyricHeader.addView(shareButton);lyricCard.addView(lyricHeader);
         if(lyrics.getParent()!=null)((android.view.ViewGroup)lyrics.getParent()).removeView(lyrics);lyricCard.addView(lyrics,new LinearLayout.LayoutParams(-1,dp(230)));LinearLayout.LayoutParams lyricParams=new LinearLayout.LayoutParams(-1,-2);lyricParams.topMargin=dp(18);content.addView(lyricCard,lyricParams);
         lyricsManage=new Button(context);lyricsManage.setText(document==null?"歌詞を探す":"歌詞の取得・同期");lyricsManage.setAllCaps(false);lyricsManage.setTextColor(TEXT);lyricsManage.setBackgroundColor(Color.TRANSPARENT);lyricsManage.setOnClickListener(v->{if(sheet!=null)sheet.dismiss();lyricsAction.run();});lyricsManage.setVisibility(savedTrack?View.VISIBLE:View.GONE);lyricCard.addView(lyricsManage,new LinearLayout.LayoutParams(-1,dp(48)));
         sheet.setContentView(sheetRoot);Dialog current=sheet;sheet.setOnDismissListener(d->{if(sheet==current){if(lyricsDialog!=null)lyricsDialog.dismiss();clearSheet(current);}});showDialog(sheet);presentation();updateLyricCard();update();
@@ -116,7 +115,7 @@ final class AudioPlayer implements AutoCloseable {
         if(savedTrack){Button manage=new Button(context);manage.setText(document==null?"歌詞を探す":"歌詞の取得・同期");manage.setAllCaps(false);manage.setOnClickListener(v->{lyricsDialog.dismiss();if(sheet!=null)sheet.dismiss();lyricsAction.run();});root.addView(manage,new LinearLayout.LayoutParams(-1,dp(48)));}
         lyricsDialog.setContentView(root);Dialog current=lyricsDialog;lyricsDialog.setOnDismissListener(d->{if(lyricsDialog==current){expandedLyrics=null;lyricsDialog=null;}});showDialog(lyricsDialog);update();
     }
-    private void showDialog(Dialog dialog){dialog.show();Window w=dialog.getWindow();if(w!=null){w.setLayout(-1,-1);w.setStatusBarColor(Color.TRANSPARENT);w.setNavigationBarColor(BG);}}
+    private void showDialog(Dialog dialog){dialog.show();Window w=dialog.getWindow();if(w!=null){w.setLayout(-1,-1);w.setStatusBarColor(Color.TRANSPARENT);w.setNavigationBarColor(BG);lightSystemBarIcons(w);}}
     private void insets(View view){view.setOnApplyWindowInsetsListener((v,i)->{if(Build.VERSION.SDK_INT>=30){Insets b=i.getInsets(WindowInsets.Type.systemBars());v.setPadding(b.left,b.top,b.right,b.bottom);}else v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});}
     private void art(ImageView target,int size){
         if(target==null)return;
@@ -196,7 +195,21 @@ final class AudioPlayer implements AutoCloseable {
     private LinearLayout row(){LinearLayout v=new LinearLayout(context);v.setOrientation(LinearLayout.HORIZONTAL);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
     private TextView text(String value,int size,int color,boolean bold){TextView v=new TextView(context);v.setText(value);v.setTextColor(color);v.setTextSize(size);v.setMaxLines(1);v.setEllipsize(TextUtils.TruncateAt.END);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;}
     private ImageView cover(boolean square){ImageView v=square?new SquareCover(context):new ImageView(context);v.setScaleType(ImageView.ScaleType.CENTER_CROP);v.setBackground(round(CARD,square?17:9));v.setClipToOutline(true);v.setContentDescription("アルバムジャケット");return v;}
-    private static final class SquareCover extends ImageView {SquareCover(Context c){super(c);}@Override protected void onMeasure(int w,int h){int width=MeasureSpec.getSize(w);int max=Math.round(420*getResources().getDisplayMetrics().density);int size=Math.min(width,max);super.onMeasure(MeasureSpec.makeMeasureSpec(size,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(size,MeasureSpec.EXACTLY));}}
+    private static final class SquareCover extends ImageView {
+        SquareCover(Context context){super(context);}
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            var metrics=getResources().getDisplayMetrics();
+            int preferred=Math.min(Math.round(420*metrics.density),Math.round(metrics.heightPixels*.45f));
+            int size=Math.min(MeasureSpec.getSize(widthSpec),preferred);
+            int exact=MeasureSpec.makeMeasureSpec(size,MeasureSpec.EXACTLY);
+            super.onMeasure(exact,exact);
+        }
+    }
+    private void addTrackStep(LinearLayout controls, ImageButton step){
+        FrameLayout slot=new FrameLayout(context);
+        slot.addView(step,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER));
+        controls.addView(slot,new LinearLayout.LayoutParams(0,dp(48),1));
+    }
     private ImageButton icon(UiIcon.Kind kind,String description,int color,int size,View.OnClickListener click){ImageButton b=new ImageButton(context);b.setImageDrawable(new UiIcon(kind,color));b.setContentDescription(description);b.setTooltipText(description);int padding=(size-24)/2;b.setPadding(dp(padding),dp(padding),dp(padding),dp(padding));b.setBackgroundColor(Color.TRANSPARENT);b.setLayoutParams(new LinearLayout.LayoutParams(dp(size),dp(size)));b.setOnClickListener(click);return b;}
     private GradientDrawable round(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
     static String clock(int ms){int seconds=Math.max(0,ms/1000);return String.format(Locale.ROOT,"%d:%02d",seconds/60,seconds%60);}
