@@ -26,12 +26,33 @@ public class PlayerUiTest {
         f.open();android.app.Notification notification=null;long deadline=SystemClock.elapsedRealtime()+6000;
         while(SystemClock.elapsedRealtime()<deadline){for(var n:f.app.getSystemService(NotificationManager.class).getActiveNotifications())if(n.getId()==PlaybackCore.get(f.app).notificationId)notification=n.getNotification();if(notification!=null&&notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)!=null)break;Thread.sleep(40);}
         assertNotNull("Media playback notification",notification);android.media.session.MediaSession.Token token=notification.extras.getParcelable(Notification.EXTRA_MEDIA_SESSION);assertNotNull(token);
-        var controller=new android.media.session.MediaController(f.app,token);assertEquals(f.entries.get(1).id(),controller.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID));assertEquals("ToneKeep test",controller.getMetadata().getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));assertTrue(controller.getMetadata().getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)>5000);
+        var controller = new android.media.session.MediaController(f.app, token);
+        android.media.MediaMetadata playing = controller.getMetadata();
+        deadline = SystemClock.elapsedRealtime() + 5000;
+        while (SystemClock.elapsedRealtime() < deadline
+                && (playing == null || playing.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) <= 5000
+                    || playing.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART) == null)) {
+            Thread.sleep(40);
+            playing = controller.getMetadata();
+        }
+        assertNotNull(playing);
+        assertEquals(f.entries.get(1).id(), playing.getString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID));
+        assertEquals("ToneKeep test", playing.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));
+        assertTrue("Media session duration after playback preparation",
+                playing.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) > 5000);
+        assertNotNull("Album artwork exposed in the notification",
+                playing.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART));
         controller.getTransportControls().pause();deadline=SystemClock.elapsedRealtime()+3000;while(f.player().isPlaying()&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(30);assertFalse(f.player().isPlaying());controller.getTransportControls().seekTo(1500);f.awaitPosition(1500);
         f.i.runOnMainSync(f.activity::finish);controller.getTransportControls().play();deadline=SystemClock.elapsedRealtime()+5000;while(!PlaybackCore.get(f.app).isPlaying()&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(30);assertTrue("Playback from notification after Activity finish",PlaybackCore.get(f.app).isPlaying());
     }}
     @Test public void miniPlayerFullPlayerAndLyricsShareOnePlaybackClock() throws Exception {try(Fixture f=new Fixture()){
-        f.open();f.i.runOnMainSync(()->{f.player().pause();f.player().expand();});
+        f.open();
+        f.i.runOnMainSync(() -> f.player().pause());
+        f.awaitArtwork("miniArt");
+        f.capture("library-with-artwork.png");
+        f.i.runOnMainSync(() -> f.player().expand());
+        f.awaitArtwork("sheetArt");
+        f.capture("now-playing-with-artwork.png");
         f.clickDescription("シャッフルを有効にする");assertTrue(f.player().shuffleEnabled());f.clickDescription("シャッフルを解除");assertFalse(f.player().shuffleEnabled());
         f.clickDescription("リピートなし。タップして全曲リピート");assertTrue(f.player().repeatsAll());
         f.clickDescription("全曲リピート。タップして1曲リピート");assertEquals(2,f.player().repeatMode());
@@ -65,6 +86,36 @@ public class PlayerUiTest {
         void open() throws Exception {i.runOnMainSync(()->{try{var method=MainActivity.class.getDeclaredMethod("openFile",DownloadStore.Entry.class);method.setAccessible(true);method.invoke(activity,entries.get(1));}catch(Exception e){throw new AssertionError(e);}});awaitReady();}
         void awaitReady() throws Exception {long end=SystemClock.elapsedRealtime()+10000;while(player().isPreparing()&&SystemClock.elapsedRealtime()<end)Thread.sleep(40);assertFalse(player().isPreparing());assertEquals(View.VISIBLE,player().view.getVisibility());}
         void awaitPosition(int ms) throws Exception {long end=SystemClock.elapsedRealtime()+4000;while(Math.abs(player().position()-ms)>200&&SystemClock.elapsedRealtime()<end)Thread.sleep(40);assertEquals(ms,player().position(),200);}
+        void awaitArtwork(String name) throws Exception {
+            var image = (android.widget.ImageView) field(player(), name);
+            var loaded = new java.util.concurrent.atomic.AtomicBoolean();
+            long deadline = SystemClock.elapsedRealtime() + 5000;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                i.runOnMainSync(() -> loaded.set(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable));
+                if (loaded.get()) return;
+                Thread.sleep(40);
+            }
+            fail("Artwork did not load: " + name);
+        }
+        void capture(String name) throws Exception {
+            i.waitForIdleSync();
+            Bitmap screenshot = i.getUiAutomation().takeScreenshot();
+            assertNotNull(screenshot);
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, "image/png");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, "Download/ToneKeep-verification");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            var resolver = app.getContentResolver();
+            Uri result = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            assertNotNull(result);
+            try (OutputStream output = resolver.openOutputStream(result)) {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output));
+            } finally { screenshot.recycle(); }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(result, values, null, null);
+        }
         void clickDescription(String label) throws Exception {click(label,true);}
         void clickText(String label) throws Exception {click(label,false);}
         void click(String label,boolean description) throws Exception {
