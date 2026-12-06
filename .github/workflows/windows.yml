@@ -1,0 +1,85 @@
+name: Windows native
+on:
+  push:
+    branches: [main, feature/windows-native]
+    tags: ['windows-v*']
+    paths: ['windows/**', '.github/workflows/windows.yml', 'LICENSE']
+  pull_request:
+    paths: ['windows/**', '.github/workflows/windows.yml', 'LICENSE']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Fetch and verify pinned dependencies
+        run: python windows/scripts/dependencies.py
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Compile and test native application
+        shell: pwsh
+        run: ./windows/scripts/build.ps1
+      - name: Verify real pitch pipeline and owned HTTP download
+        run: |
+          python windows/scripts/verify_audio.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python windows/scripts/verify_bridge.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install packaging tool
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Generate unsigned portable ZIP and installer
+        shell: pwsh
+        run: |
+          ./windows/scripts/build-winui.ps1 -NoNativeBuild
+          ./windows/scripts/package.ps1 -WinUI
+      - name: Save verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-verification
+          path: |
+            windows/out/msvc/Testing/Temporary/LastTest.log
+            windows/out/audio-verification.json
+      - name: Save unsigned Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ToneKeep-windows-x64
+          path: windows/out/distribution/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+  publish:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'windows-v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: ToneKeep-windows-x64
+          path: dist
+      - name: Publish Windows preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^windows-v[0-9]+[.][0-9]+[.][0-9]+-preview[.][0-9]+$ ]]
+          version="${TAG#windows-v}"
+          base="${version%-preview.*}"
+          grep -Fq "<Version>$base</Version>" windows/WinUI/ToneKeep.csproj
+          sed "s/{tag}/$TAG/g" .github/release-notes/windows.md > release-notes.md
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" "dist/ToneKeep-$base-windows-x64-setup.exe" "dist/ToneKeep-$base-windows-x64-portable.zip" dist/SHA256SUMS.txt --verify-tag --prerelease --title "ToneKeep Windows $version" --notes-file release-notes.md

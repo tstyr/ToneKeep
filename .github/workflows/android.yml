@@ -2,7 +2,8 @@ name: Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/offline-ai-lyrics]
+    tags: ['android-v*']
   pull_request:
   workflow_dispatch:
 
@@ -16,9 +17,11 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -30,7 +33,10 @@ jobs:
           cmdline-tools-version: '12266719'
           log-accepted-android-sdk-licenses: false
       - name: Install Android platform
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+      - name: Keep the offline preview application ID
+        if: github.ref == 'refs/heads/feature/offline-ai-lyrics' || startsWith(github.ref, 'refs/tags/android-v')
+        run: echo 'ORG_GRADLE_PROJECT_offlineVerification=true' >> "$GITHUB_ENV"
       - name: Test, lint and build APK
         run: bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
       - name: Install FFmpeg for integration check
@@ -51,8 +57,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ToneKeep-apk-${{ github.run_number }}
-          path: dist/*
+          path: |
+            dist/ToneKeep-preview.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
       - name: Upload verification reports
         if: always()
@@ -65,9 +74,11 @@ jobs:
 
   android-device:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
       - name: Reserve space for Android device
         run: |
           sudo rm -rf -- /usr/share/dotnet /opt/hostedtoolcache/CodeQL
@@ -86,6 +97,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Keep the offline preview application ID
+        if: github.ref == 'refs/heads/feature/offline-ai-lyrics' || startsWith(github.ref, 'refs/tags/android-v')
+        run: echo 'ORG_GRADLE_PROJECT_offlineVerification=true' >> "$GITHUB_ENV"
+      - name: Fetch verified model for offline JNI smoke test (test APK only)
+        run: python3 scripts/fetch_lyrics_test_model.py
+      - name: Install native build tools for device tests
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Test packaged Android audio engine and capture screens
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -93,9 +111,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          disk-size: 2048M
+          disk-size: 4096M
           emulator-boot-timeout: 300
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 2048 -partition-size 2048 -no-metrics
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -memory 2048 -partition-size 4096 -no-metrics
           script: bash .ci/android_device.sh
       - name: Upload Android evidence
         if: always()
@@ -108,43 +126,25 @@ jobs:
             app/build/outputs/androidTest-results/
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'android-v')
     needs: [build, android-device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           name: ToneKeep-apk-${{ github.run_number }}
           path: dist
-      - name: Publish downloadable APK
+      - name: Publish Android preview
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          BUILD_NUMBER: ${{ github.run_number }}
-          BUILD_ATTEMPT: ${{ github.run_attempt }}
-          COMMIT_SHA: ${{ github.sha }}
+          TAG: ${{ github.ref_name }}
         run: |
-          cat > notes.md <<'NOTES'
-          Android 10以降に対応した検証版です。
-
-          Assetsの **ToneKeep-preview.apk** をAndroid端末でダウンロードして開いてください。
-          曲名検索 → 音源を選ぶ → 形式・容量を確認 → ダウンロード、の順に使えます。
-          保存先は「ダウンロード / ToneKeep」です。
-          一括保存は「プレイリストURLを入力 → プレイリスト → 全選択 → 保存」です。
-          グループごとの一括中止・失敗した曲だけの再試行に対応します。
-          「キー変更」で端末の音声ファイル、または保存済みの音源を選ぶと、テンポを保って−12〜＋12半音へ変更できます。
-          ボーカルと伴奏をまとめて処理し、原本を残してFLAC／WAV（24bit）、MP3、M4A/AAC、Opus、Ogg/Vorbisで保存します。
-          1.5版では保存前の20秒試聴と、再生・一時停止・シークができるアプリ内プレーヤーを追加しました。試聴中にキーや声質を変更でき、曲の好きな位置を選べます。
-
-          曲名検索はYouTube / SoundCloud、URL入力はyt-dlpの対応サイトに対応します。
-          元の音声形式を優先します。音質は配信元の音源が上限です。
-          保存・利用する権利のあるコンテンツに使用してください。
-          Spotify音源の直接保存・Spotifyプレイリストの取り込みは非対応です。
-          yt-dlp・FFmpeg・QuickJSを同梱しているためAPKの容量が大きくなっています。
-          このAPKは公開テスト鍵で署名した検証版です。
-          NOTES
-          gh release create "preview-${BUILD_NUMBER}-${BUILD_ATTEMPT}" dist/* \
-            --repo "$GH_REPO" --target "$COMMIT_SHA" \
-            --title "ToneKeep Preview #${BUILD_NUMBER}" --prerelease --notes-file notes.md
+          [[ "$TAG" =~ ^android-v[0-9]+[.][0-9]+[.][0-9]+-preview[.][0-9]+$ ]]
+          version="${TAG#android-v}"
+          grep -Fq "versionName '${version%-preview.*}'" app/build.gradle
+          sed "s/{tag}/$TAG/g" .github/release-notes/android.md > release-notes.md
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" dist/ToneKeep-preview.apk dist/SHA256SUMS.txt --verify-tag --prerelease --title "ToneKeep Android $version" --notes-file release-notes.md
