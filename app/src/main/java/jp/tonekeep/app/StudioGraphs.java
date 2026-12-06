@@ -248,6 +248,12 @@ final class StudioGraphs {
                 };
                 label(canvas, text, 4, py + 10);
             }
+            for (int index = 0; index < 5; index++) {
+                float x = getWidth() * index / 5f;
+                line(canvas, x, 0, x, getHeight() - 20, colors.grid, 1);
+                double ms = first + span * index / 5.0;
+                label(canvas, String.format(Locale.ROOT, "%.1f s", ms / 1000), x + 3, getHeight() - 5);
+            }
             pitches(canvas, data.original(), false, colors.accent);
             if (data.processed() != null) pitches(canvas, data.processed(), true, colors.secondary);
             line(canvas, x(playhead), 0, x(playhead), getHeight(), colors.secondary, 2);
@@ -290,6 +296,51 @@ final class StudioGraphs {
                 default -> { }
             }
             return true;
+        }
+    }
+
+    static final class Distribution extends Plot {
+        private final int[] original, processed;
+        private final int low, high, peak;
+
+        Distribution(Context context, Colors colors, StudioTasks.Comparison data) {
+            super(context, colors, "音域分布。信頼度の高いフレームを半音ごとに集計。");
+            original = counts(data.original());
+            processed = data.processed() == null ? new int[original.length] : counts(data.processed());
+            int min = original.length, max = 0, maxCount = 0;
+            for (int i = 0; i < original.length; i++) {
+                if (original[i] != 0 || processed[i] != 0) { min = Math.min(min, i); max = i; }
+                maxCount = Math.max(maxCount, Math.max(original[i], processed[i]));
+            }
+            low = min;
+            high = max;
+            peak = maxCount;
+        }
+
+        private static int[] counts(VocalAnalyzer.Result result) {
+            int[] bins = new int[128];
+            for (var frame : result.frames()) if (frame.confidence() >= .8 && Double.isFinite(frame.hz())) {
+                int note = (int) Math.round(VocalAnalyzer.midi(frame.hz()));
+                if (note >= 0 && note < bins.length) bins[note]++;
+            }
+            return bins;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            if (peak == 0) { label(canvas, "音域の推定値なし", 8, getHeight() / 2f); return; }
+            float width = (getWidth() - 16) / (float) (high - low + 1);
+            float bottom = getHeight() - 20;
+            paint.setStyle(Paint.Style.FILL);
+            for (int i = low; i <= high; i++) {
+                float x = 8 + (i - low) * width;
+                paint.setColor(colors.accent);
+                canvas.drawRect(x, bottom * (1 - original[i] / (float) peak), x + width * .42f, bottom, paint);
+                paint.setColor(colors.secondary);
+                canvas.drawRect(x + width * .46f, bottom * (1 - processed[i] / (float) peak), x + width * .88f, bottom, paint);
+                if ((i - low) % Math.max(1, (int) Math.ceil(42 / width)) == 0) {
+                    label(canvas, VocalAnalyzer.note(VocalAnalyzer.hz(i)), x, getHeight() - 3);
+                }
+            }
         }
     }
 

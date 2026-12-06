@@ -29,7 +29,7 @@ public final class VocalAnalyzer {
                         double f1, double f2, double f3) { }
     public record Summary(double low, double high, double sustainedLow, double sustainedHigh, double average, double median,
                           double common, double span, double longToneSeconds, double stabilityCents, double vibratoHz,
-                          double vibratoCents, double hnr, double tilt) { }
+                          double vibratoCents, double hnr, double tilt, double levelRange) { }
     public record Result(List<Frame> frames, double[] spectrum, double[] envelope, Summary summary, double lufs) {
         public Result withLufs(double value) { return new Result(frames, spectrum, envelope, summary, value); }
 
@@ -312,8 +312,10 @@ public final class VocalAnalyzer {
         int[] notes = new int[128];
         double hnr = frames.stream().mapToDouble(Frame::hnr).filter(Double::isFinite).average().orElse(Double.NaN);
         double tilt = tilt(spectrum);
+        double[] levels = frames.stream().filter(f -> f.level > -60).mapToDouble(Frame::level).sorted().toArray();
+        double levelRange = levels.length < 5 ? Double.NaN : levels[(int) (.9 * (levels.length - 1))] - levels[(int) (.1 * (levels.length - 1))];
         if (voiced.length == 0) return new Summary(Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN,
-                Double.NaN, Double.NaN, Double.NaN, 0, Double.NaN, Double.NaN, Double.NaN, hnr, tilt);
+                Double.NaN, Double.NaN, Double.NaN, 0, Double.NaN, Double.NaN, Double.NaN, hnr, tilt, levelRange);
         int mostCommon = 0;
         for (double hz : voiced) {
             int note = (int) Math.round(midi(hz));
@@ -363,7 +365,7 @@ public final class VocalAnalyzer {
                 high > 0 ? high : Double.NaN, Arrays.stream(voiced).average().orElseThrow(),
                 (voiced[voiced.length / 2] + voiced[(voiced.length - 1) / 2]) / 2,
                 hz(mostCommon), midi(voiced[voiced.length - 1]) - midi(voiced[0]), longest * HOP_MS / 1000d,
-                variation, vibrato, depth, hnr, tilt);
+                variation, vibrato, depth, hnr, tilt, levelRange);
     }
 
     private static double tilt(double[] spectrum) {

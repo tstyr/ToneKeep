@@ -935,7 +935,10 @@ public final class StudioActivity extends Activity {
                 b == null ? null : fmt(b.longToneSeconds(), " 秒") + " / " + fmt(b.stabilityCents(), " ¢"));
         metric("ビブラート", fmt(a.vibratoHz(), " Hz") + " / ±" + fmt(a.vibratoCents(), " ¢"),
                 b == null ? null : fmt(b.vibratoHz(), " Hz") + " / ±" + fmt(b.vibratoCents(), " ¢"));
-        metric("ラウドネス", fmt(original.lufs(), " LUFS"), combined == null ? null : fmt(combined.lufs(), " LUFS"));
+        metric("ラウドネス / 音量変動", fmt(original.lufs(), " LUFS") + " / " + fmt(a.levelRange(), " dB"),
+                combined == null ? null : fmt(combined.lufs(), " LUFS") + " / " + fmt(b.levelRange(), " dB"));
+        add(editor, text("音域分布", 16, palette.text, true), 12);
+        editor.addView(new StudioGraphs.Distribution(this, palette.graph(), analysis), new LinearLayout.LayoutParams(-1, dp(90)));
         metric("HNR 推定 / スペクトル傾斜", fmt(a.hnr(), " dB") + " / " + fmt(a.tilt(), " dB/oct"),
                 b == null ? null : fmt(b.hnr(), " dB") + " / " + fmt(b.tilt(), " dB/oct"));
         metric("フォルマント F1 / F2 / F3", formants(original), combined == null ? null : formants(combined));
