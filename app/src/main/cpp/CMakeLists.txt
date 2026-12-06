@@ -18,3 +18,8 @@ add_subdirectory(whisper.cpp)
 add_library(tonekeep_lyrics SHARED lyrics_jni.cpp)
 target_link_libraries(tonekeep_lyrics PRIVATE whisper log)
 target_link_options(tonekeep_lyrics PRIVATE "-Wl,-z,max-page-size=16384")
+
+add_library(tonekeep_studio SHARED studio/studio_jni.cpp studio/voice.cpp
+    rubberband/single/RubberBandSingle.cpp)
+target_include_directories(tonekeep_studio PRIVATE rubberband)
+target_link_options(tonekeep_studio PRIVATE "-Wl,-z,max-page-size=16384")
