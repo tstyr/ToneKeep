@@ -161,7 +161,7 @@ public final class MainActivity extends Activity {
         LinearLayout nav = row(); nav.setPadding(dp(9), dp(4), dp(9), dp(3)); nav.setBackgroundColor(BG);
         searchTab = navItem(UiIcon.Kind.SEARCH, "検索", "検索画面", v -> showSearch());
         libraryTab = navItem(UiIcon.Kind.LIBRARY, "ライブラリ", "ライブラリ", v -> showLibrary());
-        pitchTab = navItem(UiIcon.Kind.KEY, "キー", "キー変更", v -> showPitch());
+        pitchTab = navItem(UiIcon.Kind.KEY, "Studio", "Studio を開く", v -> StudioActivity.open(this, null, ""));
         nav.addView(searchTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(libraryTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(pitchTab, new LinearLayout.LayoutParams(0, -2, 1));
@@ -601,6 +601,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add("yt-dlpを更新").setOnMenuItemClickListener(item -> { updateEngine(); return true; });
         menu.getMenu().add("歌詞の詳細設定").setOnMenuItemClickListener(item -> { lyricsUi.modelDialog(); return true; });
         menu.getMenu().add("保存後に曲情報・画像を取得").setCheckable(true).setChecked(downloads.prefs.getBoolean("auto_metadata",true)).setOnMenuItemClickListener(item -> { downloads.prefs.edit().putBoolean("auto_metadata",!item.isChecked()).apply(); return true; });
+        menu.getMenu().add(0, R.id.quick_key, 0, "簡単キー変更").setOnMenuItemClickListener(item -> { showPitch(); return true; });
         menu.getMenu().add("ヘルプ").setOnMenuItemClickListener(item -> { about(); return true; });
         menu.getMenu().add("ライセンス").setOnMenuItemClickListener(item -> { licenses(); return true; }); menu.show();
     }
@@ -608,10 +609,11 @@ public final class MainActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, anchor);
         if (entry.status().equals("complete")) {
             lyricsUi.actions(menu,entry);
+            menu.getMenu().add("Studio で開く").setOnMenuItemClickListener(item -> { StudioActivity.open(this, entry.contentUri(), entry.title()); return true; });
             menu.getMenu().add("キー変更").setOnMenuItemClickListener(item -> { selectPitch(entry.contentUri(), entry.title()); return true; });
-            menu.getMenu().add(entry.pitchJob() ? "同じ設定で保存" : "もう一度ダウンロード").setOnMenuItemClickListener(item -> { retry(entry); return true; });
+            menu.getMenu().add(entry.localAudioJob() ? "同じ設定で保存" : "もう一度ダウンロード").setOnMenuItemClickListener(item -> { retry(entry); return true; });
         }
-        if (!entry.pitchJob()) menu.getMenu().add("配信元を開く").setOnMenuItemClickListener(item -> { browse(entry.url()); return true; });
+        if (!entry.localAudioJob()) menu.getMenu().add("配信元を開く").setOnMenuItemClickListener(item -> { browse(entry.url()); return true; });
         menu.getMenu().add("詳細").setOnMenuItemClickListener(item -> { entryDetails(entry); return true; }); menu.show();
     }
     private void entryDetails(DownloadStore.Entry entry) {

@@ -26,6 +26,8 @@ final class DownloadStore {
                  String kind, int semitones, boolean preserveFormants, String outputFormat) {
         boolean active() { return status.equals("queued") || status.equals("running") || status.equals("publishing"); }
         boolean pitchJob() { return kind.equals("pitch"); }
+        boolean studioJob() { return kind.equals("studio"); }
+        boolean localAudioJob() { return pitchJob() || studioJob(); }
     }
     record Batch(String id, String title, int total, int queued, int running, int complete, int failed, int cancelled) {
         String description() { return "全" + total + "曲 • 完了 " + complete + " • 処理中 " + running + " • 待機 " + queued + " • 失敗 " + failed + " • 中止 " + cancelled; }
@@ -103,7 +105,23 @@ final class DownloadStore {
             db.setTransactionSuccessful(); return e;
         } finally { db.endTransaction(); }
     }
+    List<Entry> studioRecent() { return select("kind='studio'", null, RECENT_ORDER, "30"); }
+    Entry enqueueStudio(String uri, String title, String snapshot, String format) {
+        if (!StudioEngine.FORMATS.contains(format)) throw new IllegalArgumentException("書き出し形式を選択してください。");
+        db.beginTransaction();
+        try {
+            if (count("url=? AND kind='studio' AND format_id=? AND output_format=? AND " + ACTIVE,
+                    new String[]{uri, snapshot, format}) > 0) throw new IllegalStateException("同じ設定で書き出し中です。");
+            Entry entry = new Entry(UUID.randomUUID().toString(), title, uri, snapshot,
+                    StudioEngine.LABELS.get(StudioEngine.FORMATS.indexOf(format)), "queued", "書き出しの開始待ち",
+                    0, "", "", false, "studio", 0, true, format);
+            db.insertOrThrow("jobs", null, values(entry, UUID.randomUUID().toString(), title));
+            db.setTransactionSuccessful();
+            return entry;
+        } finally { db.endTransaction(); }
+    }
     Entry retry(Entry entry) {
+        if (entry.studioJob()) return enqueueStudio(entry.url(), entry.title(), entry.formatId(), entry.outputFormat());
         if (entry.pitchJob()) return enqueuePitch(entry.url(), entry.title().replaceFirst(" \\[キー [^\\]]+\\]$", ""), new PitchSettings(entry.semitones(), entry.preserveFormants(), entry.outputFormat()));
         return enqueue(track(entry), entry.formatId(), entry.quality());
     }

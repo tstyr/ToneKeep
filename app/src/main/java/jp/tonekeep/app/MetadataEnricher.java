@@ -12,6 +12,7 @@ final class MetadataEnricher {
     static void afterDownload(Context context,DownloadStore.Entry original,File staging) {
         DownloadStore downloads=new DownloadStore(context);DownloadStore.Entry entry=downloads.find(original.id());if(entry==null||!entry.status().equals("complete"))return;
         TrackMetadata.Store store=new TrackMetadata.Store(context);
+        if(entry.studioJob()) return;
         if(entry.pitchJob()) {
             TrackMetadata parent=store.forUri(entry.url());if(parent!=null)store.save(new TrackMetadata(entry.id(),entry.contentUri(),parent.title(),parent.artist(),parent.album(),parent.duration(),parent.provider(),parent.url(),parent.artwork(),parent.imageLabel(),"キー変更元の曲情報"));return;
         }
