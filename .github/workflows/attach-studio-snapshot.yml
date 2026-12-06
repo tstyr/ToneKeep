@@ -1,0 +1,106 @@
+name: Attach Studio snapshot assets
+
+on:
+  push:
+    branches: [ops/studio-release-60950f9]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SNAPSHOT_TAG: studio-dev-60950f9
+      SNAPSHOT_SHA: 60950f915a120992e5568eba49551f06cad401a1
+      APK_RUN: '47658089558'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: refs/tags/studio-dev-60950f9
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Locate the APK built for the snapshot commit
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SNAPSHOT_SHA"
+          test "$(gh run view "$APK_RUN" --json headSha --jq .headSha)" = "$SNAPSHOT_SHA"
+          for attempt in $(seq 1 72); do
+            artifacts=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN/artifacts" --jq '.artifacts[] | select(.expired == false and (.name | startswith("ToneKeep-apk-"))) | .name')
+            if [[ -n "$artifacts" ]]; then
+              echo 'available=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            build_status=$(gh run view "$APK_RUN" --json jobs --jq '.jobs[] | select(.name == "build") | .status')
+            if [[ "$build_status" == completed ]]; then
+              break
+            fi
+            sleep 10
+          done
+          echo 'available=false' >> "$GITHUB_OUTPUT"
+
+      - name: Download the checked APK
+        if: steps.artifact.outputs.available == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          repository: ${{ github.repository }}
+          run-id: '47658089558'
+          github-token: ${{ github.token }}
+          pattern: ToneKeep-apk-*
+          merge-multiple: true
+          path: apk-input
+
+      - uses: actions/setup-java@v5
+        if: steps.artifact.outputs.available == 'false'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        if: steps.artifact.outputs.available == 'false'
+        with:
+          cmdline-tools-version: '12266719'
+          log-accepted-android-sdk-licenses: false
+
+      - name: Build the tagged debug APK if the earlier artifact is unavailable
+        if: steps.artifact.outputs.available == 'false'
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          bash ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+          mkdir -p apk-input
+          cp app/build/outputs/apk/debug/app-debug.apk apk-input/ToneKeep-preview.apk
+          (cd apk-input && sha256sum ToneKeep-preview.apk > SHA256SUMS.txt)
+
+      - name: Archive matching sources and verify downloads
+        run: |
+          set -euo pipefail
+          (cd apk-input && sha256sum -c SHA256SUMS.txt)
+          mkdir -p dist "$RUNNER_TEMP/studio-source/ToneKeep"
+          source_root="$RUNNER_TEMP/studio-source"
+          git archive HEAD | tar -x -C "$source_root/ToneKeep"
+          for dependency in rubberband whisper.cpp; do
+            path="app/src/main/cpp/$dependency"
+            mkdir -p "$source_root/ToneKeep/$path"
+            git -C "$path" archive HEAD | tar -x -C "$source_root/ToneKeep/$path"
+          done
+          tar -C "$source_root" -czf dist/ToneKeep-Studio-source.tar.gz ToneKeep
+          cp apk-input/ToneKeep-preview.apk dist/ToneKeep-Studio-debug.apk
+          python3 scripts/check_studio_apk.py dist/ToneKeep-Studio-debug.apk
+          (cd dist && sha256sum ToneKeep-Studio-debug.apk ToneKeep-Studio-source.tar.gz > SHA256SUMS.txt)
+
+      - name: Attach files to the snapshot draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "$SNAPSHOT_TAG" --json isDraft,isPrerelease --jq '.isDraft and .isPrerelease')
+          test "$draft" = true
+          gh release upload "$SNAPSHOT_TAG" dist/ToneKeep-Studio-debug.apk dist/ToneKeep-Studio-source.tar.gz dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
