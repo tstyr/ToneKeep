@@ -44,7 +44,15 @@ public class PlaylistScreenTest {
         try (ActivityController<MainActivity> controller = Robolectric.buildActivity(MainActivity.class).setup()) {
             MainActivity activity = controller.get();
             ViewGroup root = activity.findViewById(android.R.id.content);
-            description(root, "キー変更").performClick();
+            description(root, "アプリの設定").performClick();
+            var menu = org.robolectric.shadows.ShadowPopupMenu.getLatestPopupMenu();
+            android.view.MenuItem item = null;
+            for (int i = 0; i < menu.getMenu().size(); i++) {
+                var candidate = menu.getMenu().getItem(i);
+                if ("簡単キー変更".contentEquals(candidate.getTitle())) item = candidate;
+            }
+            assertNotNull("簡単キー変更", item);
+            menu.getMenu().performIdentifierAction(item.getItemId(), 0);
             String export = "保存";
             assertFalse(find(root, export).isEnabled());
             for (android.view.ViewParent parent = find(root, export).getParent(); parent != null; parent = parent.getParent())

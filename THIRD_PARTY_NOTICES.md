@@ -7,6 +7,7 @@ ToneKeep includes and links to the following open-source projects. Component lic
 | youtubedl-android library, common, ffmpeg | 0.18.1 | [GPL-3.0](https://github.com/yausername/youtubedl-android/blob/0.18.1/LICENSE), [corresponding wrapper source](https://github.com/yausername/youtubedl-android/tree/0.18.1) |
 | Bundled yt-dlp Python zipapp, including EJS | 2026.10.21 | [upstream licensing information](https://github.com/yt-dlp/yt-dlp/tree/2026.10.21#license), [tagged source](https://github.com/yt-dlp/yt-dlp/tree/2026.10.21) |
 | Python, FFmpeg, QuickJS and their bundled libraries | supplied by youtubedl-android 0.18.1 | [runtime distribution and build information](https://github.com/yausername/youtubedl-android/tree/0.18.1), [Python build](https://github.com/yausername/youtubedl-android/blob/0.18.1/BUILD_PYTHON.md), [FFmpeg build](https://github.com/yausername/youtubedl-android/blob/0.18.1/BUILD_FFMPEG.md) |
+| Rubber Band Library (Studio JNI, R3) | 4.0.0 ([1d95888](https://github.com/breakfastquay/rubberband/tree/1d95888bec3ae0a17c0c4af791810d5a63f6bc35)) | [GPL-2.0-or-later and commercial terms](https://github.com/breakfastquay/rubberband/blob/v4.0.0/COPYING), [source](https://github.com/breakfastquay/rubberband/tree/v4.0.0) |
 | Rubber Band Library (used through FFmpeg) | supplied by the FFmpeg runtime above | [GPL licensing and upstream source](https://github.com/breakfastquay/rubberband), [project](https://breakfastquay.com/rubberband/) |
 | Kotlin stdlib | 1.7.22 | Apache-2.0, https://github.com/JetBrains/kotlin |
 | AndroidX | versions resolved in Gradle | Apache-2.0, https://android.googlesource.com/platform/frameworks/support/ |
@@ -79,3 +80,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Studio JNI の対応ソース
+
+Studio は Rubber Band 4.0.0 を GPL-2.0-or-later の選択肢で利用します。CMake は固定された Git サブモジュールの `single/RubberBandSingle.cpp` を `libtonekeep_studio.so` にコンパイルし、上流同梱の FFT とリサンプラーを使います。FFmpeg から使う Rubber Band は従来の音声ランタイムに含まれています。
+
+APK を配布する場合、当該 APK のコミットの ToneKeep ソース、そこから参照される Rubber Band と Whisper の完全なソース、依存物の対応ソース、ビルド用スクリプトとライセンス告知を、GPL の要件に従い入手できるようにします。ToneKeep のソースを取得した後、`git submodule update --init --recursive` で固定されたソースを取得できます。Studio JNI のビルド手順は [開発ガイド](CONTRIBUTING.md) に記載しています。

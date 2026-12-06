@@ -15,3 +15,17 @@ FFmpegとffprobeのある環境では、python scripts/smoke_ytdlp.py と python
 [Windowsビルドガイド](windows/README.ja.md) に従って依存物を取得し、ネイティブテストとWinUIビルドを行ってください。配布物はInno Setup 6とZIPで生成します。
 
 公開手順は [リリースガイド](docs/releases.md) にあります。
+
+### Android Studio DSP の検証
+
+`git submodule update --init --recursive` で whisper.cpp と Rubber Band 4.0.0 を取得します。NDK 28.2.13676358 と CMake 3.22.1 を使用する通常の Android ビルドに Studio JNI が含まれます。
+
+Linux のホスト検証には C++17 コンパイラーと Python 3 が必要です。合成 PCM を使用し、R3 の小数ピッチ、フォルマント、テンポ、可変ピッチ補正、無音・短尺、1分のステレオ音源を検証します。
+
+```sh
+python3 scripts/smoke_studio.py
+python3 scripts/check_studio_apk.py app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:connectedDebugAndroidTest
+```
+
+Android の `NativeStudioTest` は、パッケージ内の FFmpeg と JNI、書き出しキューおよび Studio UI を対象にします。画面キャプチャはエミュレーターの `Download/ToneKeep-verification` に出力されます。

@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [main, feature/offline-ai-lyrics]
+    branches: [main, feature/offline-ai-lyrics, feature/android-studio]
     tags: ['android-v*']
   pull_request:
   workflow_dispatch:
@@ -47,6 +47,10 @@ jobs:
         run: python3 scripts/smoke_ytdlp.py
       - name: Check pitch, tempo and output quality
         run: python3 scripts/smoke_pitch.py
+      - name: Measure Studio R3 and verify native alignment
+        run: |
+          python3 scripts/smoke_studio.py
+          python3 scripts/check_studio_apk.py app/build/outputs/apk/debug/app-debug.apk
       - name: Prepare download
         run: |
           mkdir -p dist

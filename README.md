@@ -11,6 +11,8 @@ ToneKeepは、手元の音源を聴き、保存・整理し、テンポを保っ
 | Android | ToneKeep-preview.apk | Android 10以降、arm64-v8a / armeabi-v7a / x86_64 |
 | Windows | setup.exe または portable.zip | Windows x64。ポータブル版は全体を展開して ToneKeep.exe を起動 |
 
+Androidの **Studio** では、波形を見ながら小数半音・フォルマント・テンポを調整し、EQ や各種エフェクトを組み合わせられます。Vocal Lab は単音ボーカルのピッチ分析と補正に対応し、加工は端末内で実行します。
+
 Androidでは曲名やURLから音源を探し、端末に保存できます。ライブラリには曲名・アーティスト・ジャケットを表示し、再生は通知パネルからも操作できます。歌詞は検索・貼り付け・手動同期に対応し、端末内AIによる認識や時刻推定も試せます。詳しくは [Androidの使い方](docs/android.ja.md) を参照してください。
 
 Windowsでは、手元の曲やフォルダーをドラッグしてライブラリを作れます。アルバム再生、キュー、ローカルLRC、実波形を使ったキー変更を備えています。[Windowsの使い方とビルド方法](windows/README.ja.md)
@@ -21,7 +23,7 @@ Windowsでは、手元の曲やフォルダーをドラッグしてライブラ�
 
 各ビルドの要件や検証方法は [開発ガイド](CONTRIBUTING.md) にまとめています。
 
-AndroidのビルドにはJDK 17、Android SDK 35、NDK 28.2.13676358、CMake 3.22.1とWhisperのサブモジュールが必要です。
+AndroidのビルドにはJDK 17、Android SDK 35、NDK 28.2.13676358、CMake 3.22.1と、Whisper / Rubber Band のサブモジュールが必要です。
 
 ```sh
 git clone --recurse-submodules https://github.com/tstyr/ToneKeep.git
