@@ -87,13 +87,26 @@ with tempfile.TemporaryDirectory(prefix="tonekeep-studio-") as directory:
         args += ["correct", str(plan), "0", "0"] if plan else [
             str(2**(pitch / 12)), str(tempo), str(mode), str(2**(formant / 12))]
         start = time.monotonic()
-        process = subprocess.Popen(args, close_fds=False)
-        _, status, resource = os.wait4(process.pid, 0)
-        process.returncode = os.waitstatus_to_exitcode(status)
+        process = subprocess.Popen(args)
+        status_file = pathlib.Path(f"/proc/{process.pid}/status")
+        peak_rss = 0
+        while process.poll() is None:
+            try:
+                for entry in status_file.read_text().splitlines():
+                    if entry.startswith("VmHWM:"):
+                        peak_rss = max(peak_rss, int(entry.split()[1]))
+                        break
+            except FileNotFoundError:
+                pass
+            if time.monotonic() - start > 180:
+                process.kill()
+                process.wait()
+                raise subprocess.TimeoutExpired(args, 180)
+            time.sleep(.01)
         if process.returncode != 0:
             raise subprocess.CalledProcessError(process.returncode, args)
         timings[name] = {"wall_seconds": round(time.monotonic() - start, 3),
-                         "peak_rss_kib": resource.ru_maxrss}
+                         "peak_rss_kib": peak_rss or None}
         return target
 
     tone = work / "tone.pcm"
@@ -150,6 +163,11 @@ with tempfile.TemporaryDirectory(prefix="tonekeep-studio-") as directory:
         write(source, [0] * frames)
         silence = read(render(name, source, pitch=1))
         assert len(silence) == frames and max(map(abs, silence)) < 1e-7, name
+
+    invalid = work / "non-finite.pcm"
+    write(invalid, [math.nan, math.inf, -math.inf] * 1000)
+    finite = read(render("finite-output", invalid, pitch=.5))
+    assert len(finite) == 3000 and max(map(abs, finite)) < 1e-7
 
     # Bounded DSP memory on an interleaved one-minute source.
     long_source = work / "long.pcm"
