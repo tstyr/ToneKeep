@@ -928,7 +928,8 @@ public final class StudioActivity extends Activity {
         var b = combined == null ? null : combined.summary();
         metric("音域・瞬間", pitchRange(a.low(), a.high()), b == null ? null : pitchRange(b.low(), b.high()));
         metric("音域・持続 0.18 秒以上", pitchRange(a.sustainedLow(), a.sustainedHigh()), b == null ? null : pitchRange(b.sustainedLow(), b.sustainedHigh()));
-        metric("平均 / 中央", pitchRange(a.average(), a.median()), b == null ? null : pitchRange(b.average(), b.median()));
+        metric("平均 / 中央", pitch(a.average()) + " / " + pitch(a.median()),
+                b == null ? null : pitch(b.average()) + " / " + pitch(b.median()));
         metric("最頻音 / 音域幅", pitch(a.common()) + " / " + fmt(a.span(), " 半音"),
                 b == null ? null : pitch(b.common()) + " / " + fmt(b.span(), " 半音"));
         metric("ロングトーン / 音程変動", fmt(a.longToneSeconds(), " 秒") + " / " + fmt(a.stabilityCents(), " ¢"),

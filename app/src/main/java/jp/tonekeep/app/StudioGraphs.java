@@ -234,7 +234,10 @@ final class StudioGraphs {
         }
         void position(int ms) { playhead = ms; invalidate(); }
         private float x(double ms) { return (float) ((ms - first) / span * getWidth()); }
-        private float y(double value) { return (float) ((high - value) / (high - low) * (getHeight() - 24) + 10); }
+        private float dp(float value) { return value * getResources().getDisplayMetrics().density; }
+        private float y(double value) {
+            return dp(12) + (float) ((high - value) / (high - low) * (getHeight() - dp(40)));
+        }
         @Override protected void onDraw(Canvas canvas) {
             for (int i = 0; i <= 4; i++) {
                 double value = low + (high - low) * i / 4;
@@ -246,13 +249,13 @@ final class StudioGraphs {
                     case "cent" -> Math.round(value) + " ¢";
                     default -> VocalAnalyzer.note(VocalAnalyzer.hz(value));
                 };
-                label(canvas, text, 4, py + 10);
+                label(canvas, text, dp(3), py + dp(4));
             }
             for (int index = 0; index < 5; index++) {
                 float x = getWidth() * index / 5f;
-                line(canvas, x, 0, x, getHeight() - 20, colors.grid, 1);
+                line(canvas, x, 0, x, getHeight() - dp(20), colors.grid, 1);
                 double ms = first + span * index / 5.0;
-                label(canvas, String.format(Locale.ROOT, "%.1f s", ms / 1000), x + 3, getHeight() - 5);
+                label(canvas, String.format(Locale.ROOT, "%.1f s", ms / 1000), x + dp(3), getHeight() - dp(5));
             }
             pitches(canvas, data.original(), false, colors.accent);
             if (data.processed() != null) pitches(canvas, data.processed(), true, colors.secondary);
@@ -265,7 +268,7 @@ final class StudioGraphs {
                 double ms = wet && result != data.original() ? data.sourceStart() + frame.ms() * data.speed() : frame.ms();
                 if (ms < first - 40 || ms > first + span + 40) continue;
                 if (!Double.isFinite(frame.hz()) || frame.confidence() < .8) {
-                    if (frame.confidence() > .25) line(canvas, x(ms), getHeight() - 13, x(ms), getHeight() - 4, colors.text, 2);
+                    if (frame.confidence() > .25) line(canvas, x(ms), getHeight() - dp(24), x(ms), getHeight() - dp(17), colors.text, 2);
                     open = false;
                     continue;
                 }
