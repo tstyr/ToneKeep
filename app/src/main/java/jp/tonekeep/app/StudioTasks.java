@@ -24,6 +24,8 @@ final class StudioTasks implements AutoCloseable {
     static final int PREVIEW_MS = 20000;
     private static final long CACHE_BYTES = 96L * 1024 * 1024;
     private static final int WAVE_POINTS = 1000;
+    private static final java.util.Set<File> ACTIVE_ROOTS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final String TEMP_PREFIX = "studio-work-";
     record Audio(File file, int rate, int channels, int ms, float[] wave) { }
     record Clip(File original, File processed, StudioEngine.Render render, double originalLufs,
                 double processedLufs, boolean matchMeasured, int start, int end, double speed) { }
@@ -49,11 +51,13 @@ final class StudioTasks implements AutoCloseable {
 
     StudioTasks(Context context) {
         this.context = context.getApplicationContext();
-        root = new File(context.getCacheDir(), "studio-" + UUID.randomUUID());
+        root = new File(this.context.getCacheDir(), TEMP_PREFIX + UUID.randomUUID());
+        ACTIVE_ROOTS.add(root);
     }
 
     void load(String uri, Reply<Audio> reply) {
         submit((job, active) -> {
+            discardStaleCache();
             StudioEngine engine = new StudioEngine(context, new File(root, "source"), job, active);
             source = engine.source(uri);
             File pcm = engine.waveformPcm(source);
@@ -226,8 +230,17 @@ final class StudioTasks implements AutoCloseable {
     @Override public void close() {
         closed = true;
         cancel();
-        worker.execute(() -> clean(root));
+        worker.execute(() -> {
+            clean(root);
+            ACTIVE_ROOTS.remove(root);
+        });
         worker.shutdown();
+    }
+
+    private void discardStaleCache() {
+        File[] roots = context.getCacheDir().listFiles((directory, name) -> name.startsWith(TEMP_PREFIX));
+        if (roots == null) return;
+        for (File old : roots) if (!ACTIVE_ROOTS.contains(old)) clean(old);
     }
 
     static void clean(File root) {

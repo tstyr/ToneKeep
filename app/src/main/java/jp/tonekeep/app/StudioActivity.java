@@ -90,10 +90,9 @@ public final class StudioActivity extends Activity {
             if (!resumed) return;
             boolean playing = transport.playing();
             int now = transport.position();
-            if (!seeking && clip != null && (playing || (loop && now >= clip.end() && position < clip.end()))) {
+            if (!seeking && clip != null && playing) {
                 position = now;
-                if (playing && loop && position >= loopEnd()) moveTo(loopStart(), true);
-                else if (!playing && loop) moveTo(loopStart(), true);
+                if (loop && position >= loopEnd()) moveTo(loopStart(), true);
                 updateTimeline();
             }
             handler.postDelayed(this, 70);
@@ -115,7 +114,7 @@ public final class StudioActivity extends Activity {
                 : new Palette(0xfff7f6fb, 0xffeeebf7, 0xffddd7ea, 0xff231d30, 0xff5e566e, 0xff5c419f, Color.WHITE, 0xff087967);
         store = new StudioProjectStore(this);
         downloads = new DownloadStore(this);
-        transport = new StudioTransport(this, this::transportChanged, this::showError);
+        transport = new StudioTransport(this, this::transportChanged, this::previewEnded, this::showError);
         if (state != null) {
             page = Page.valueOf(state.getString("page", "VOICE"));
             position = state.getInt("position");
@@ -562,13 +561,16 @@ public final class StudioActivity extends Activity {
     private void transportChanged() {
         if (!resumed || transport == null) return;
         if (transport.playing()) position = transport.position();
-        else if (clip != null && transport.position() >= clip.end()) {
-            if (loop) { moveTo(loopStart(), true); return; }
-            if (clip.end() < loopEnd()) { moveTo(clip.end(), true); return; }
-            position = loopEnd();
-        }
         updateActions();
         updateTimeline();
+    }
+
+    private void previewEnded(int end) {
+        if (!resumed || source == null) return;
+        position = end;
+        if (end < loopEnd()) moveTo(end, true);
+        else if (loop) moveTo(loopStart(), true);
+        else transportChanged();
     }
 
     private void compareMenu() {

@@ -18,14 +18,17 @@ final class StudioTransport implements AutoCloseable {
     private final AudioAttributes attributes = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     private final Runnable change;
+    private final java.util.function.IntConsumer ended;
     private final java.util.function.Consumer<Exception> error;
     private StudioTasks.Clip clip;
     private MediaPlayer current, incoming;
     private boolean processed = true, match = true, wanted;
     private int position, ticket;
 
-    StudioTransport(Context context, Runnable change, java.util.function.Consumer<Exception> error) {
+    StudioTransport(Context context, Runnable change, java.util.function.IntConsumer ended,
+                    java.util.function.Consumer<Exception> error) {
         this.change = change;
+        this.ended = ended;
         this.error = error;
         audio = context.getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(attributes)
@@ -98,7 +101,9 @@ final class StudioTransport implements AutoCloseable {
             next.setVolume(0, 0);
             next.setOnPreparedListener(player -> {
                 if (ticket != token || incoming != player) return;
-                double offset = (position - target.start()) / (wet ? target.speed() : 1);
+                int timeline = current == null ? position : position();
+                if (timeline < target.start() || timeline >= target.end()) timeline = position;
+                double offset = (timeline - target.start()) / (wet ? target.speed() : 1);
                 long ms = Math.max(0, Math.min(player.getDuration() - 1, Math.round(offset)));
                 player.setOnSeekCompleteListener(ignored -> begin(player, target, wet, token));
                 if (ms > 0) player.seekTo(ms, MediaPlayer.SEEK_CLOSEST);
@@ -110,7 +115,7 @@ final class StudioTransport implements AutoCloseable {
                 wanted = false;
                 releasePlayers();
                 audio.abandonAudioFocusRequest(focus);
-                change.run();
+                ended.accept(position);
             });
             next.setOnErrorListener((player, what, extra) -> {
                 if (player == current || player == incoming) fail(new java.io.IOException("プレビューを再生できません。"));

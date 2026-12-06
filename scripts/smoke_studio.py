@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="tonekeep-studio-") as directory:
         args += ["correct", str(plan), "0", "0"] if plan else [
             str(2**(pitch / 12)), str(tempo), str(mode), str(2**(formant / 12))]
         start = time.monotonic()
-        process = subprocess.Popen(args)
+        process = subprocess.Popen(args, close_fds=False)
         _, status, resource = os.wait4(process.pid, 0)
         process.returncode = os.waitstatus_to_exitcode(status)
         if process.returncode != 0:
