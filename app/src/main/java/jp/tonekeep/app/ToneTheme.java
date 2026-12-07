@@ -86,14 +86,14 @@ record ToneTheme(boolean dark, int bg, int surface, int accent, int onAccent, in
             window.setStatusBarColor(bg);
             window.setNavigationBarColor(bg);
         }
+        View decor = window.getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
-            var controller = window.getInsetsController();
+            var controller = decor.getWindowInsetsController();
             int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             if (controller != null) controller.setSystemBarsAppearance(dark ? 0 : flags, flags);
         } else {
-            View view = window.getDecorView();
             int flags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            view.setSystemUiVisibility((view.getSystemUiVisibility() & ~flags) | (dark ? 0 : flags));
+            decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~flags) | (dark ? 0 : flags));
         }
     }
 }

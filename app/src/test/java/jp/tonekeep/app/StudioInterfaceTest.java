@@ -1,5 +1,6 @@
 package jp.tonekeep.app;
 
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.view.MotionEvent;
@@ -45,6 +46,20 @@ public class StudioInterfaceTest {
         assertFalse(ToneTheme.resolve(app).dark());
         RuntimeEnvironment.setQualifiers("+night");
         assertTrue(ToneTheme.resolve(app).dark());
+    }
+
+    @Test public void themeCanInstallInsetsOnAnUnshownPlayerDialog() {
+        try (var controller = Robolectric.buildActivity(android.app.Activity.class).setup()) {
+            var owner = controller.get();
+            var tone = ToneTheme.resolve(owner);
+            var dialog = new Dialog(owner, tone.windowStyle());
+            var content = new LinearLayout(owner);
+            tone.inset(content, dialog.getWindow());
+            dialog.setContentView(content);
+            dialog.show();
+            try { assertTrue(dialog.isShowing()); }
+            finally { dialog.dismiss(); }
+        }
     }
 
     @Test public void recreatingStudioKeepsVoiceSettingsAndCurrentBand() throws Exception {
