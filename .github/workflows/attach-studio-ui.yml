@@ -2,7 +2,7 @@ name: Attach Studio UI release assets
 
 on:
   push:
-    branches: [ops/studio-ui-release-8f31bd0]
+    branches: [ops/studio-ui-release-478f264]
 
 permissions:
   actions: read
@@ -13,9 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      SNAPSHOT_TAG: studio-ui-8f31bd0
-      SNAPSHOT_SHA: 8f31bd0559550557ca380cc4f7f5f6e6d005db8f
-      APK_RUN: '47737182405'
+      SNAPSHOT_TAG: studio-ui-478f264
+      SNAPSHOT_SHA: 478f264718f198794f336b3f3558eef7ea213603
+      APK_RUN: '47738043354'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -24,7 +24,7 @@ jobs:
           sparse-checkout: delivery
       - uses: actions/checkout@v5
         with:
-          ref: 8f31bd0559550557ca380cc4f7f5f6e6d005db8f
+          ref: 478f264718f198794f336b3f3558eef7ea213603
           submodules: recursive
           persist-credentials: false
           path: snapshot
@@ -53,7 +53,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           repository: ${{ github.repository }}
-          run-id: '47737182405'
+          run-id: '47738043354'
           github-token: ${{ github.token }}
           pattern: ToneKeep-apk-*
           merge-multiple: true
