@@ -23,10 +23,10 @@ import java.util.function.BooleanSupplier;
 final class StudioTasks implements AutoCloseable {
     static final int PREVIEW_MS = 20000;
     private static final long CACHE_BYTES = 96L * 1024 * 1024;
-    private static final int WAVE_POINTS = 1000;
+    private static final int WAVE_POINTS = 8192;
     private static final java.util.Set<File> ACTIVE_ROOTS = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final String TEMP_PREFIX = "studio-work-";
-    record Audio(File file, int rate, int channels, int ms, float[] wave) { }
+    record Audio(File file, int rate, int channels, int ms, String codec, String container, float[] wave) { }
     record Clip(File original, File processed, StudioEngine.Render render, double originalLufs,
                 double processedLufs, boolean matchMeasured, int start, int end, double speed) { }
     record Comparison(VocalAnalyzer.Result original, VocalAnalyzer.Result processed, int sourceStart,
@@ -62,7 +62,7 @@ final class StudioTasks implements AutoCloseable {
             source = engine.source(uri);
             File pcm = engine.waveformPcm(source);
             try {
-                return new Audio(source.file(), source.rate(), source.channels(), source.ms(), wave(pcm, Math.min(2, source.channels()), active));
+                return new Audio(source.file(), source.rate(), source.channels(), source.ms(), source.codec(), source.container(), wave(pcm, Math.min(2, source.channels()), active));
             } finally { Files.deleteIfExists(pcm.toPath()); }
         }, reply);
     }

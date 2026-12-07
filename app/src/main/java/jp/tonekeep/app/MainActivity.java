@@ -1,6 +1,5 @@
 package jp.tonekeep.app;
 
-import static jp.tonekeep.app.ToneTheme.*;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -46,19 +45,20 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends ToneActivity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final String processId = "lookup-" + UUID.randomUUID();
     private DownloadStore downloads;
     private EditText input;
-    private Spinner source;
     private LinearLayout body, results, actions;
     private ScrollView pageScroll;
     private TextView status;
     private TextView selectionStatus;
     private LinearLayout searchTab, libraryTab, pitchTab;
-    private boolean pitchMode;
+    private boolean pitchMode, studioHub;
+    private int libraryKind;
+    private String libraryCollection = "";
     private String pitchSourceUri = "", pitchSourceName = "", pitchSnapshot = "";
     private int pitchSemitones;
     private boolean pitchFormants = true;
@@ -91,6 +91,8 @@ public final class MainActivity extends Activity {
         previewAudio = new PreviewAudio(this);
         if (saved != null) {
             query = saved.getString("query", ""); selectedSource = saved.getInt("source");
+            libraryKind = saved.getInt("library_kind");
+            libraryCollection = saved.getString("library_collection", "");
             pitchSourceUri = saved.getString("pitch_uri", ""); pitchSourceName = saved.getString("pitch_name", "");
             pitchSemitones = saved.getInt("pitch_key"); pitchFormants = saved.getBoolean("pitch_formants", true); pitchOutput = saved.getString("pitch_output", "flac");
         }
@@ -100,6 +102,7 @@ public final class MainActivity extends Activity {
         build();
         if (saved != null && saved.getBoolean("pitch_mode")) showPitch();
         else if ((saved != null && saved.getBoolean("library")) || getIntent().getBooleanExtra("library", false)) showLibrary();
+        else if (saved != null && saved.getBoolean("studio_hub")) showStudioHub();
         else acceptShare(getIntent());
         if (downloads.active()) {
             try { DownloadService.start(this); } catch (RuntimeException e) { toast("保存した音源の画面から再試行してください。"); }
@@ -135,82 +138,121 @@ public final class MainActivity extends Activity {
         String text = intent.getStringExtra(Intent.EXTRA_TEXT);
         if (text == null) return;
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("https?://[^\\s<>]+", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(text);
-        if (matcher.find()) { query = matcher.group(); items.clear(); selected.clear(); searched = false; showSearch(); toast("共有されたURLを入力しました。検索またはプレイリスト全曲の読み込みができます。"); }
+        if (matcher.find()) { query = matcher.group(); if (isSearch() && input != null) input.setText(query); items.clear(); selected.clear(); searched = false; showSearch(); toast("共有されたURLを入力しました。検索またはプレイリスト全曲の読み込みができます。"); }
     }
     private void build() {
-        LinearLayout root = column(); root.setBackgroundColor(BG);
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            } else v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-            return insets;
-        });
-        LinearLayout header = row(); header.setPadding(dp(20), dp(4), dp(8), dp(4));
-        header.addView(text("ToneKeep", 18, TEXT, true), new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(iconButton(UiIcon.Kind.MORE, "アプリの設定", this::appMenu)); root.addView(header);
+        LinearLayout root = column(); root.setBackgroundColor(tone.bg());
+        LinearLayout header = row();
+        header.setPadding(dp(16), 0, dp(8), 0);
+        header.addView(ui.symbol(UiIcon.Kind.WAVE, tone.accent(), 22));
+        TextView wordmark = ui.heading("ToneKeep", 21);
+        wordmark.setPadding(dp(8), 0, 0, 0);
+        header.addView(wordmark, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(iconButton(UiIcon.Kind.MORE, "アプリの設定", this::appMenu));
+        root.addView(header);
+        ui.line(root);
         pageScroll = new ScrollView(this); pageScroll.setFillViewport(true);
         pageScroll.setClipToPadding(false);
-        body = column(); pageScroll.addView(body);
+        body = column();
+        int maxWidth = getResources().getConfiguration().screenWidthDp > 800 ? dp(800) : -1;
+        pageScroll.addView(body, new android.widget.FrameLayout.LayoutParams(maxWidth, -2, Gravity.CENTER_HORIZONTAL));
         root.addView(pageScroll, new LinearLayout.LayoutParams(-1, 0, 1));
         actions = column(); actions.setPadding(dp(20), dp(6), dp(20), dp(6)); actions.setVisibility(View.GONE); root.addView(actions);
         player = new AudioPlayer(this, this::requestPreview, ()->{cancelListening();playingEntry=null;}, this::pauseListening); root.addView(player.view);
         lyricsUi = new LyricsUi(this,player,lyricsSaved,this::openFile);
         player.transport(this::movePlayback,this::refreshTransport,()->{if(playingEntry!=null)entryMenu(player.view,playingEntry);},this::sharePlaying);
         player.lyricsAction(()->{if(playingEntry!=null)lyricsUi.open(playingEntry);});
-        LinearLayout nav = row(); nav.setPadding(dp(9), dp(4), dp(9), dp(3)); nav.setBackgroundColor(BG);
+        ui.line(root);
+        LinearLayout nav = row(); nav.setPadding(dp(8), 0, dp(8), 0); nav.setBackgroundColor(tone.bg());
         searchTab = navItem(UiIcon.Kind.SEARCH, "検索", "検索画面", v -> showSearch());
         libraryTab = navItem(UiIcon.Kind.LIBRARY, "ライブラリ", "ライブラリ", v -> showLibrary());
-        pitchTab = navItem(UiIcon.Kind.KEY, "Studio", "Studio を開く", v -> StudioActivity.open(this, null, ""));
+        pitchTab = navItem(UiIcon.Kind.WAVE, "Studio", "Studio を開く", v -> showStudioHub());
         nav.addView(searchTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(libraryTab, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(pitchTab, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(nav);
-        setContentView(root);
-        root.post(() -> lightSystemBarIcons(getWindow()));
+        showContent(root);
         showSearch();
     }
+    private boolean isSearch() { return !library && !pitchMode && !studioHub; }
+
+    private void rememberSearchInput() {
+        if (isSearch() && input != null) query = input.getText().toString();
+    }
+
     private void showSearch() {
-        body.setPadding(dp(20),dp(14),dp(20),dp(20));
+        rememberSearchInput();
+        body.setPadding(dp(16), dp(16), dp(16), dp(24));
         actions.removeAllViews(); actions.setVisibility(View.GONE);
-        library = false; pitchMode = false; tabs(); body.removeAllViews();
+        library = false; pitchMode = false; studioHub = false; tabs(); body.removeAllViews();
         pageScroll.scrollTo(0, 0);
-        add(body, heading("検索"), 0, 16);
-        source = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new String[]{"YouTube", "SoundCloud"});
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item); source.setAdapter(adapter); source.setSelection(selectedSource);
-        source.setContentDescription("曲名の検索先"); source.setMinimumHeight(dp(48));
-        input = new EditText(this); input.setSingleLine(true); input.setTextSize(16); input.setTextColor(TEXT); input.setHintTextColor(MUTED);
-        input.setHint("曲名・URL"); input.setText(query); input.setPadding(dp(14), dp(8), dp(10), dp(8));
-        input.setBackground(round(CARD, 16, CARD)); input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        input = new EditText(this);
+        input.setSingleLine(true); input.setTextSize(16); input.setTextColor(tone.text()); input.setHintTextColor(tone.secondary());
+        input.setHint("曲名・アーティスト・URL"); input.setText(query);
+        input.setPadding(dp(12), dp(8), dp(4), dp(8));
+        input.setBackgroundColor(Color.TRANSPARENT);
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
         input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
         input.setContentDescription("曲名、アーティスト名または音源ページのURL");
-        LinearLayout searchRow = row(); searchRow.addView(input, new LinearLayout.LayoutParams(0, dp(52), 1));
-        searchRow.addView(iconButton(UiIcon.Kind.SEARCH, "検索する", v -> search())); add(body, searchRow, 0, 8);
+        LinearLayout searchRow = row();
+        searchRow.setBackground(ui.shape(tone.surface(), 10));
+        searchRow.setMinimumHeight(dp(52));
+        searchRow.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+        searchRow.addView(iconButton(UiIcon.Kind.SEARCH, "検索する", v -> search()));
+        add(body, searchRow, 0, 8);
         LinearLayout searchOptions = row();
-        searchOptions.addView(source, new LinearLayout.LayoutParams(0, dp(48), 1));
-        searchOptions.addView(compactButton("プレイリスト", UiIcon.Kind.LIST, v -> loadPlaylist()));
-        add(body, searchOptions, 0, 9);
-        input.setOnEditorActionListener((v, action, event) -> { if (action == EditorInfo.IME_ACTION_SEARCH) { search(); return true; } return false; });
+        LinearLayout providers = ui.segments(new String[]{"YouTube", "SoundCloud"}, selectedSource, index -> {
+            rememberSearchInput(); selectedSource = index; showSearch();
+        });
+        providers.setContentDescription("検索対象");
+        if (getResources().getConfiguration().fontScale > 1.35f) {
+            add(body, providers, 0, 4);
+            add(body, compactButton("プレイリスト", UiIcon.Kind.LIST, v -> loadPlaylist()), 0, 0);
+        } else {
+            searchOptions.addView(providers, new LinearLayout.LayoutParams(0, -2, 1));
+            searchOptions.addView(compactButton("プレイリスト", UiIcon.Kind.LIST, v -> loadPlaylist()));
+            add(body, searchOptions, 0, 4);
+        }
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (action == EditorInfo.IME_ACTION_SEARCH) { search(); return true; }
+            return false;
+        });
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); progress.setIndeterminate(true);
-        progress.setVisibility(busy ? View.VISIBLE : View.GONE); body.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-        status = text("", 13, MUTED, false); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE); add(body, status, 12, 10);
+        progress.setVisibility(busy ? View.VISIBLE : View.GONE); body.addView(progress, new LinearLayout.LayoutParams(-1, dp(2)));
+        status = text("", 13, tone.secondary(), false); status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(body, status, 8, 4);
         results = column(); body.addView(results); renderResults();
     }
+
+    private void rememberQuery(String value) {
+        if (value.isBlank()) return;
+        org.json.JSONArray next = new org.json.JSONArray().put(value);
+        for (String recent : recentQueries()) if (!value.equals(recent) && next.length() < 5) next.put(recent);
+        downloads.prefs.edit().putString("recent_searches", next.toString()).apply();
+    }
+
+    private List<String> recentQueries() {
+        ArrayList<String> recent = new ArrayList<>();
+        try {
+            org.json.JSONArray saved = new org.json.JSONArray(downloads.prefs.getString("recent_searches", "[]"));
+            for (int i = 0; i < saved.length() && i < 5; i++) recent.add(saved.getString(i));
+        } catch (org.json.JSONException ignored) { }
+        return recent;
+    }
+
     private void search() {
         if (busy) { toast("現在の処理が終わるまでお待ちください。"); return; }
         String value = input.getText().toString().trim();
-        selectedSource = source.getSelectedItemPosition();
         try { MediaInfo.target(value, selectedSource == 1); } catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
-        query = value; items.clear(); selected.clear(); visibleCount = 40; collectionTitle = "検索結果：" + value;
+        query = value; rememberQuery(value); items.clear(); selected.clear(); visibleCount = 40; collectionTitle = "検索結果：" + value;
         searched = false; int token = ++generation; boolean sc = selectedSource == 1;
         ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(input.getWindowToken(), 0);
         setBusy(true); renderResults(); status.setText("検索しています。初回は実行環境の準備に時間がかかります…");
         request = worker.submit(() -> {
             try {
                 List<MediaInfo.Track> found = YtDlpEngine.search(this, value, sc, processId);
-                runOnUiThread(() -> { if (!alive(token)) return; items.addAll(found); searched = true; setBusy(false); if (!library && !pitchMode) renderResults(); });
+                runOnUiThread(() -> { if (!alive(token)) return; items.addAll(found); searched = true; setBusy(false); if (isSearch()) renderResults(); });
             } catch (Exception e) { failure(token, e); }
         });
     }
@@ -219,7 +261,7 @@ public final class MainActivity extends Activity {
         String url;
         try { url = MediaInfo.downloadPage(input.getText().toString().trim()); }
         catch (IllegalArgumentException e) { toast(e.getMessage()); return; }
-        query = url; searched = false; items.clear(); selected.clear(); visibleCount = 40;
+        query = url; rememberQuery(url); searched = false; items.clear(); selected.clear(); visibleCount = 40;
         int token = ++generation; setBusy(true); renderResults();
         status.setText(R.string.playlist_loading);
         request = worker.submit(() -> {
@@ -228,20 +270,32 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!alive(token)) return;
                     items.addAll(collection.tracks()); collectionTitle = collection.title(); searched = true; setBusy(false);
-                    if (!library && !pitchMode) { renderResults(); status.setText(getString(R.string.playlist_loaded, items.size(), collection.unavailable(), collection.duplicates())); }
+                    if (isSearch()) { renderResults(); status.setText(getString(R.string.playlist_loaded, items.size(), collection.unavailable(), collection.duplicates())); }
                 });
             } catch (Exception e) { failure(token, e); }
         });
     }
     private void renderResults() {
-        if (library || pitchMode || results == null) return;
+        if (!isSearch() || results == null) return;
         results.removeAllViews();
         status.setText(busy ? "読み込み中…" : items.isEmpty() ? (searched ? "見つかりませんでした" : "") : items.size() + "曲");
+        if (!busy && !searched && items.isEmpty()) {
+            var recent = recentQueries();
+            if (!recent.isEmpty()) {
+                add(results, section("最近の検索"), 8, 0);
+                for (String value : recent) {
+                    add(results, ui.settingsRow(value, null, UiIcon.Kind.SEARCH, () -> {
+                        input.setText(value); search();
+                    }), 0, 0);
+                    ui.line(results);
+                }
+            }
+        }
         if (busy) add(results, button("読み込みを中止", false, v -> {
             ++generation; if (request != null) request.cancel(true); YtDlpEngine.cancel(processId); setBusy(false); renderResults();
         }), 0, 12);
         if (!items.isEmpty()) {
-            selectionStatus = text(selected.size() + " / " + items.size(), 13, ACCENT, true);
+            selectionStatus = text(selected.size() + " / " + items.size(), 13, tone.accent(), true);
             LinearLayout choices = row();
             choices.addView(selectionStatus, new LinearLayout.LayoutParams(0, -2, 1));
             choices.addView(button("全選択", false, v -> { for (MediaInfo.Track track : items) if (!track.live()) selected.add(track.url()); renderResults(); }), new LinearLayout.LayoutParams(0, -2, 1));
@@ -259,23 +313,24 @@ public final class MainActivity extends Activity {
             ImageView image = cover();
             addCover(trackRow, image, 50);
             ArtworkLoader.search(image, track.thumbnail(), 160);
-            CheckBox check = new CheckBox(this); check.setContentDescription(track.title() + "を選択"); check.setTextColor(MUTED);
+            CheckBox check = new CheckBox(this); check.setContentDescription(track.title() + "を選択"); check.setTextColor(tone.secondary());
             check.setMinHeight(dp(48)); check.setChecked(selected.contains(track.url())); check.setEnabled(!track.live());
             check.setOnCheckedChangeListener((v, checked) -> {
                 if (checked) selected.add(track.url()); else selected.remove(track.url());
                 renderResults();
             });
             LinearLayout names = column();
-            add(names, clipped(track.title(), 15, TEXT, true, 2), 0, 1);
+            add(names, clipped(track.title(), 15, tone.text(), true, 2), 0, 1);
             String sourceName = track.artist().isBlank() ? track.site() : track.artist();
             String subtitle = track.duration() > 0 ? sourceName + "  ·  " + MediaInfo.duration(track.duration()) : sourceName;
-            add(names, clipped(subtitle, 12, MUTED, false, 1), 0, 0);
+            add(names, clipped(subtitle, 12, tone.secondary(), false, 1), 0, 0);
             names.setOnClickListener(v -> details(track));
             image.setOnClickListener(v -> details(track));
             trackRow.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             trackRow.addView(check, new LinearLayout.LayoutParams(dp(48), dp(48)));
             trackRow.addView(iconButton(UiIcon.Kind.DOWNLOAD, "保存形式を選ぶ", v -> details(track)));
-            add(results, trackRow, 0, 1);
+            add(results, trackRow, 0, 0);
+            ui.line(results);
         }
         if (items.size() > visibleCount) add(results, button(getString(R.string.load_more_tracks, items.size() - visibleCount), false,
                 v -> { visibleCount += 40; renderResults(); }), 0, 8);
@@ -306,7 +361,7 @@ public final class MainActivity extends Activity {
         request = worker.submit(() -> {
             try {
                 MediaInfo.Track full = YtDlpEngine.details(this, track.url(), processId);
-                runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (!library && !pitchMode) { renderResults(); choose(full); } });
+                runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (isSearch()) { renderResults(); choose(full); } });
             } catch (Exception e) { failure(token, e); }
         });
     }
@@ -341,19 +396,22 @@ public final class MainActivity extends Activity {
     }
     private void showLibrary() {
         actions.removeAllViews(); actions.setVisibility(View.GONE);
-        if (!library && !pitchMode && input != null) { query = input.getText().toString(); selectedSource = source.getSelectedItemPosition(); }
-        library = true; pitchMode = false; tabs(); body.removeAllViews();
-        body.setPadding(dp(20), dp(14), dp(12), dp(20));
+        rememberSearchInput();
+        library = true; pitchMode = false; studioHub = false; tabs(); body.removeAllViews();
+        body.setPadding(dp(16), dp(12), dp(16), dp(24));
         pageScroll.scrollTo(0, 0);
         LinearLayout headingRow = row();
         headingRow.addView(heading("ライブラリ"), new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton playAll = iconButton(UiIcon.Kind.PLAY_SOLID, "ライブラリを再生", v -> downloads.all().stream()
                 .filter(e -> e.status().equals("complete") && !e.contentUri().isBlank()).findFirst()
                 .ifPresentOrElse(this::openFile, () -> toast("再生できる保存済み音源がありません")));
-        playAll.setImageDrawable(new UiIcon(UiIcon.Kind.PLAY_SOLID, BG));
-        playAll.setBackground(ripple(ACCENT, 25, 0x26000000));
+        playAll.setImageDrawable(new UiIcon(UiIcon.Kind.PLAY_SOLID, tone.accent()));
         headingRow.addView(playAll);
-        add(body, headingRow, 0, 13);
+        add(body, headingRow, 0, 4);
+        add(body, ui.tabs(new String[]{"曲", "アルバム", "プレイリスト"}, libraryKind, index -> {
+            libraryKind = index; libraryCollection = ""; showLibrary();
+        }), 0, 0);
+        ui.line(body);
         results = column(); body.addView(results);
         renderDownloads(true);
     }
@@ -362,14 +420,15 @@ public final class MainActivity extends Activity {
         List<DownloadStore.Batch> batches = downloads.batches();
         String snapshot = batches.toString() + entries + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot() + (playingEntry==null?"":playingEntry.id()) + player.isPlaying(); if (!force && snapshot.equals(librarySnapshot)) return; librarySnapshot = snapshot;
         results.removeAllViews();
+        if (libraryKind != 0) { renderCollections(); return; }
         List<DownloadStore.Batch> activeBatches = batches.stream()
                 .filter(batch -> batch.total() >= 2 && batch.queued() + batch.running() + batch.failed() > 0)
                 .collect(java.util.stream.Collectors.toList());
-        if (!activeBatches.isEmpty()) add(results, text("まとめて保存", 14, MUTED, true), 4, 8);
+        if (!activeBatches.isEmpty()) add(results, text("まとめて保存", 14, tone.secondary(), true), 4, 8);
         for (DownloadStore.Batch batch : activeBatches) {
             LinearLayout summary = card(), group = row(), names = column();
-            add(names, clipped(batch.title(), 15, TEXT, true, 2), 0, 6);
-            add(names, text("完了 " + batch.complete() + "/" + batch.total() + (batch.queued() > 0 ? " · 待機 " + batch.queued() : "") + (batch.failed() > 0 ? " · 失敗 " + batch.failed() : ""), 12, MUTED, false), 0, 0);
+            add(names, clipped(batch.title(), 15, tone.text(), true, 2), 0, 6);
+            add(names, text("完了 " + batch.complete() + "/" + batch.total() + (batch.queued() > 0 ? " · 待機 " + batch.queued() : "") + (batch.failed() > 0 ? " · 失敗 " + batch.failed() : ""), 12, tone.secondary(), false), 0, 0);
             group.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
             if (batch.queued() + batch.running() > 0) group.addView(iconButton(UiIcon.Kind.CLOSE, "一括保存を中止",
                     v -> { downloads.cancelBatch(batch.id()); renderDownloads(true); }));
@@ -379,7 +438,7 @@ public final class MainActivity extends Activity {
             add(results, summary, 0, 12);
         }
         if (entries.isEmpty()) {
-            add(results, text("保存した音源はここに表示されます", 14, MUTED, false), 20, 16);
+            add(results, text("保存した音源はここに表示されます", 14, tone.secondary(), false), 20, 16);
             add(results, compactButton("検索", UiIcon.Kind.SEARCH, v -> showSearch()), 0, 0);
         }
         showLibrarySection("処理中", entries, DownloadStore.Entry::active);
@@ -389,13 +448,101 @@ public final class MainActivity extends Activity {
         if (remaining > 0) add(results, button(getString(R.string.load_more_history, remaining), false,
                 v -> { historyLimit += 80; renderDownloads(true); }), 0, 8);
     }
+    private record LibraryCollection(String id, String name, String artist, List<DownloadStore.Entry> songs) { }
+
+    private void renderCollections() {
+        var metadata = new TrackMetadata.Store(this);
+        var collections = new java.util.LinkedHashMap<String, LibraryCollection>();
+        if (libraryKind == 1) {
+            for (DownloadStore.Entry entry : downloads.all()) {
+                if (!entry.status().equals("complete") || entry.contentUri().isBlank()) continue;
+                TrackMetadata album = metadata.find(entry.id(), entry.contentUri());
+                if (album == null || album.album().isBlank()) continue;
+                String key = album.artist().length() + "/" + album.artist() + album.album();
+                collections.computeIfAbsent(key, id -> new LibraryCollection(id, album.album(), album.artist(), new ArrayList<>()))
+                        .songs().add(entry);
+            }
+        } else {
+            for (var playlist : downloads.savedPlaylists()) {
+                collections.put(playlist.id(), new LibraryCollection(playlist.id(), playlist.title(), "", playlist.tracks()));
+            }
+        }
+        LibraryCollection active = collections.get(libraryCollection);
+        if (active != null) {
+            LinearLayout heading = row();
+            heading.addView(iconButton(UiIcon.Kind.BACK, "一覧へ戻る", v -> { libraryCollection = ""; renderDownloads(true); }));
+            heading.addView(ui.heading(active.name(), 17), new LinearLayout.LayoutParams(0, -2, 1));
+            heading.addView(iconButton(UiIcon.Kind.PLAY_SOLID, "この音源グループを再生", v -> openFile(active.songs().get(0), active.songs())));
+            add(results, heading, 8, 0);
+            ui.line(results);
+            for (var entry : active.songs()) { add(results, entryCard(entry, active.songs()), 0, 0); ui.line(results); }
+        } else if (collections.isEmpty()) {
+            add(results, text(libraryKind == 1 ? "アルバム情報がある曲はまだありません" : "保存したプレイリストはまだありません",
+                    14, tone.secondary(), false), 20, 4);
+        } else {
+            for (LibraryCollection collection : collections.values()) {
+                var head = collection.songs().get(0);
+                var info = metadata.find(head.id(), head.contentUri());
+                LinearLayout track = row();
+                track.setPadding(0, dp(8), 0, dp(8));
+                ImageView image = cover();
+                addCover(track, image, 44);
+                ArtworkLoader.saved(image, info == null ? "" : info.artwork(), head.contentUri(), 192, b -> { });
+                String detail = (collection.artist().isBlank() ? "" : collection.artist() + "  ·  ") + collection.songs().size() + "曲";
+                track.addView(ui.settingsRow(collection.name(), detail, null, () -> {
+                    libraryCollection = collection.id(); renderDownloads(true);
+                }), new LinearLayout.LayoutParams(0, -2, 1));
+                image.setOnClickListener(v -> { libraryCollection = collection.id(); renderDownloads(true); });
+                track.addView(iconButton(UiIcon.Kind.PLAY_SOLID, collection.name() + "を再生", v -> openFile(head, collection.songs())));
+                results.addView(track);
+                ui.line(results);
+            }
+        }
+    }
+
+    private void showStudioHub() {
+        rememberSearchInput();
+        library = false; pitchMode = false; studioHub = true;
+        tabs(); body.removeAllViews(); actions.removeAllViews(); actions.setVisibility(View.GONE);
+        body.setPadding(dp(16), dp(16), dp(16), dp(24));
+        pageScroll.scrollTo(0, 0);
+        LinearLayout title = row();
+        title.addView(heading("Studio"), new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(compactButton("新規編集", UiIcon.Kind.PLUS, v -> StudioActivity.newEdit(this)));
+        add(body, title, 0, 8);
+        List<StudioProjectStore.Project> projects = new StudioProjectStore(this).projects();
+        if (!projects.isEmpty()) {
+            add(body, section("最近のプロジェクト"), 4, 0);
+            for (var project : projects) {
+                add(body, ui.settingsRow(project.title(), null, UiIcon.Kind.WAVE,
+                        () -> StudioActivity.openProject(this, project.id())), 0, 0);
+                ui.line(body);
+            }
+        }
+        var audio = downloads.recent(60).stream().filter(e -> e.status().equals("complete") && !e.contentUri().isBlank())
+                .limit(6).collect(java.util.stream.Collectors.toList());
+        if (!audio.isEmpty()) {
+            add(body, section("最近の音源"), 16, 0);
+            for (var entry : audio) {
+                add(body, ui.settingsRow(entry.title(), entry.studioJob() ? "Studio 加工済み" : null, UiIcon.Kind.MUSIC,
+                        () -> StudioActivity.open(this, entry.contentUri(), entry.title())), 0, 0);
+                ui.line(body);
+            }
+        } else if (projects.isEmpty()) {
+            add(body, ui.settingsRow("ファイルを開く", null, UiIcon.Kind.FOLDER, () -> StudioActivity.newEdit(this)), 8, 0);
+        }
+    }
+
+    private TextView section(String label) { return ui.heading(label, 14); }
+
     private void showLibrarySection(String title, List<DownloadStore.Entry> entries,
                                     java.util.function.Predicate<DownloadStore.Entry> filter) {
         boolean shown = false;
         for (DownloadStore.Entry entry : entries) {
             if (!filter.test(entry)) continue;
-            if (!shown) { add(results, text(title, 14, MUTED, true), 7, 7); shown = true; }
-            add(results, entryCard(entry), 0, 2);
+            if (!shown) { add(results, section(title), 12, 4); shown = true; }
+            add(results, entryCard(entry), 0, 0);
+            ui.line(results);
         }
     }
     private void retry(DownloadStore.Entry entry) {
@@ -407,8 +554,8 @@ public final class MainActivity extends Activity {
     }
     private void showPitch() {
         body.setPadding(dp(20),dp(14),dp(20),dp(20));
-        if (!library && !pitchMode && input != null) { query = input.getText().toString(); selectedSource = source.getSelectedItemPosition(); }
-        library = false; pitchMode = true; tabs(); body.removeAllViews();
+        rememberSearchInput();
+        library = false; pitchMode = true; studioHub = false; tabs(); body.removeAllViews();
         pageScroll.scrollTo(0, 0);
         LinearLayout heading = row(); heading.addView(heading("キー変更"), new LinearLayout.LayoutParams(0, -2, 1));
         heading.addView(iconButton(UiIcon.Kind.INFO, "キー変更について", v -> new AlertDialog.Builder(this).setTitle("キー変更")
@@ -417,7 +564,7 @@ public final class MainActivity extends Activity {
         LinearLayout sourceCard = card();
         sourceCard.setPadding(dp(12), dp(10), dp(8), dp(10));
         LinearLayout sourceTitle = row();
-        sourceTitle.addView(clipped(pitchSourceUri.isEmpty() ? "音源を選択" : pitchSourceName, 16, TEXT, true, 2), new LinearLayout.LayoutParams(0, -2, 1));
+        sourceTitle.addView(clipped(pitchSourceUri.isEmpty() ? "音源を選択" : pitchSourceName, 16, tone.text(), true, 2), new LinearLayout.LayoutParams(0, -2, 1));
         ImageButton original = iconButton(UiIcon.Kind.PLAY, "元音源を再生", v -> playAudio(pitchSourceUri, pitchSourceName)); original.setEnabled(!pitchSourceUri.isEmpty());
         sourceTitle.addView(original); add(sourceCard, sourceTitle, 0, 6);
         LinearLayout pickers = row();
@@ -430,7 +577,7 @@ public final class MainActivity extends Activity {
         }), new LinearLayout.LayoutParams(0, -2, 1));
         pickers.addView(compactButton("ライブラリ", UiIcon.Kind.LIBRARY, v -> showLibrary()), new LinearLayout.LayoutParams(0, -2, 1));
         sourceCard.addView(pickers); add(body, sourceCard, 0, 8);
-        TextView key = text(keyLabel(), 42, ACCENT, true); key.setGravity(Gravity.CENTER);
+        TextView key = text(keyLabel(), 42, tone.accent(), true); key.setGravity(Gravity.CENTER);
         SeekBar slider = new SeekBar(this); slider.setMax(24); slider.setProgress(pitchSemitones + 12); slider.setMinHeight(dp(48));
         slider.setContentDescription("キー変更。マイナス12からプラス12半音");
         Button export = button("保存", true, v -> {
@@ -461,9 +608,9 @@ public final class MainActivity extends Activity {
         steps.addView(key, new LinearLayout.LayoutParams(0, -2, 1));
         steps.addView(iconButton(UiIcon.Kind.PLUS, "半音上げる", v -> slider.setProgress(Math.min(24, slider.getProgress() + 1))));
         add(body, steps, 0, 0);
-        TextView unit = text("半音", 12, MUTED, false); unit.setGravity(Gravity.CENTER); add(body, unit, 0, 0);
+        TextView unit = text("半音", 12, tone.secondary(), false); unit.setGravity(Gravity.CENTER); add(body, unit, 0, 0);
         add(body, slider, 0, 6);
-        android.widget.Switch formants = new android.widget.Switch(this); formants.setText(R.string.pitch_formants); formants.setTextSize(13); formants.setTextColor(MUTED); formants.setMinHeight(dp(48));
+        android.widget.Switch formants = new android.widget.Switch(this); formants.setText(R.string.pitch_formants); formants.setTextSize(13); formants.setTextColor(tone.secondary()); formants.setMinHeight(dp(48));
         formants.setChecked(pitchFormants); formants.setOnCheckedChangeListener((v, checked) -> { pitchFormants = checked; pitchEdited(); });
         Spinner output = new Spinner(this);
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, PitchSettings.FORMAT_LABELS) {
@@ -479,14 +626,14 @@ public final class MainActivity extends Activity {
         });
         LinearLayout settingsRow = row(); settingsRow.addView(formants, new LinearLayout.LayoutParams(0, -2, 1));
         settingsRow.addView(output, new LinearLayout.LayoutParams(0, dp(48), 1)); add(body, settingsRow, 0, 14);
-        add(body, text("履歴", 17, TEXT, true), 0, 12);
+        add(body, text("履歴", 17, tone.text(), true), 0, 12);
         results = column(); body.addView(results); renderPitchJobs(true);
     }
     private void renderPitchJobs(boolean force) {
         if (!pitchMode || results == null) return;
         List<DownloadStore.Entry> jobs = downloads.pitchRecent(); String snapshot = jobs.toString() + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot();
         if (!force && snapshot.equals(pitchSnapshot)) return; pitchSnapshot = snapshot; results.removeAllViews();
-        if (jobs.isEmpty()) add(results, text("まだ履歴はありません", 13, MUTED, false), 0, 8);
+        if (jobs.isEmpty()) add(results, text("まだ履歴はありません", 13, tone.secondary(), false), 0, 8);
         for (DownloadStore.Entry entry : jobs) {
             add(results, entryCard(entry), 0, 10);
         }
@@ -507,9 +654,13 @@ public final class MainActivity extends Activity {
         } catch (RuntimeException ignored) { }
         selectPitch(uri.toString(), name);
     }
-    private void openFile(DownloadStore.Entry entry) {
+    private void openFile(DownloadStore.Entry entry) { openFile(entry, null); }
+
+    private void openFile(DownloadStore.Entry entry, List<DownloadStore.Entry> collection) {
         cancelListening();boolean expanded=player.isExpanded();lyricsUi.detach();
-        PlaybackCore.get(this).select(entry);syncPlayback();if(expanded)player.expand();
+        PlaybackCore playback = PlaybackCore.get(this);
+        if (collection == null) playback.select(entry); else playback.select(entry, collection);
+        syncPlayback();if(expanded)player.expand();
     }
     private void syncPlayback(){
         if(player==null||lyricsUi==null)return;
@@ -563,7 +714,7 @@ public final class MainActivity extends Activity {
         request = worker.submit(() -> {
             try {
                 String version = YtDlpEngine.update(this);
-                runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (!library && !pitchMode) status.setText(getString(R.string.engine_version, version == null ? "最新版" : version)); });
+                runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (isSearch()) status.setText(getString(R.string.engine_version, version == null ? "最新版" : version)); });
             } catch (Exception e) { failure(token, e); }
         });
     }
@@ -586,7 +737,7 @@ public final class MainActivity extends Activity {
         } catch (java.io.IOException e) { toast("ライセンス情報を読み込めませんでした。"); }
     }
     private void failure(int token, Exception e) {
-        runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (!library && !pitchMode) status.setText(DownloadService.error(e)); else toast(DownloadService.error(e)); });
+        runOnUiThread(() -> { if (!alive(token)) return; setBusy(false); if (isSearch()) status.setText(DownloadService.error(e)); else toast(DownloadService.error(e)); });
     }
     private void browse(String url) {
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(MediaInfo.webUrl(url)))); }
@@ -595,6 +746,7 @@ public final class MainActivity extends Activity {
     private String keyLabel() { return pitchSemitones > 0 ? "+" + pitchSemitones : Integer.toString(pitchSemitones); }
     private void appMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("外観").setOnMenuItemClickListener(item -> { tone.appearance(this); return true; });
         menu.getMenu().add("Wi-Fiでのみ取得").setCheckable(true).setChecked(downloads.prefs.getBoolean("wifi", false)).setOnMenuItemClickListener(item -> {
             downloads.prefs.edit().putBoolean("wifi", !item.isChecked()).apply(); return true;
         });
@@ -622,30 +774,36 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("音源の詳細").setMessage(entry.title() + "\n\n" + entry.quality() + "\n\n" + entry.message()+info+"\n\n"+lyricsUi.status(entry))
                 .setPositiveButton("閉じる", null).show();
     }
-    private LinearLayout entryCard(DownloadStore.Entry entry) {
-        LinearLayout card = column(), line = row(), names = column();card.setPadding(0,dp(5),0,dp(5));
+    private LinearLayout entryCard(DownloadStore.Entry entry) { return entryCard(entry, null); }
+
+    private LinearLayout entryCard(DownloadStore.Entry entry, List<DownloadStore.Entry> collection) {
+        LinearLayout card = column(), line = row(), names = column();card.setPadding(0,dp(8),0,dp(8));
         String title = entry.pitchJob() ? entry.title().replaceFirst(" \\[キー [^\\]]+\\]$", "") : entry.title();
         TrackMetadata metadata = new TrackMetadata.Store(this).find(entry.id(),entry.contentUri());
         if (metadata != null && !metadata.title().isBlank()) title = metadata.title();
         ImageView image = cover();
-        addCover(line, image, 56);
+        addCover(line, image, 48);
         if (entry.status().equals("complete")) {
             ArtworkLoader.saved(image, metadata == null ? "" : metadata.artwork(), entry.contentUri(), 192, b -> { });
         }
         boolean current=playingEntry!=null&&playingEntry.id().equals(entry.id())&&player.view.getVisibility()==View.VISIBLE;
-        add(names, clipped(title, 15, current ? ACCENT : TEXT, true, 2), 0, 2);
+        add(names, clipped(title, 15, current ? tone.accent() : tone.text(), true, 2), 0, 2);
         String artist=metadata==null||metadata.artist().isBlank()?entry.pitchJob()?"キー変更した音源":"保存した音源":metadata.artist();
         if (entry.pitchJob()) artist += " · キー " + (entry.semitones()>0 ? "+" : "") + entry.semitones();
         else if (metadata != null && !metadata.album().isBlank()) artist += " · " + metadata.album();
-        add(names,clipped(artist,12,MUTED,false,1),0,0);
+        add(names,clipped(artist,12,tone.secondary(),false,1),0,0);
+        boolean processed = entry.studioJob() && entry.status().equals("complete");
+        if (processed) add(names, text("Studio 加工済み", 11, tone.signal(), true), 0, 2);
         String state = switch (entry.status()) { case "complete" -> "保存済み"; case "queued" -> "待機中"; case "running", "publishing" -> "処理中 " + entry.progress() + "%"; case "cancelled" -> "中止"; default -> "失敗"; };
-        if(!entry.status().equals("complete"))add(names,clipped(state,11,entry.status().equals("failed")?0xfff6ae91:MUTED,false,1),3,0);
+        if(!entry.status().equals("complete"))add(names,clipped(state,11,entry.status().equals("failed")?tone.error():tone.secondary(),false,1),3,0);
         line.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
         if (entry.active()) line.addView(iconButton(UiIcon.Kind.CLOSE, "処理を中止", v -> {
             DownloadService.cancel(this, entry.id()); if (pitchMode) renderPitchJobs(true); else renderDownloads(true);
         }));
-        else if (entry.status().equals("complete")) {names.setOnClickListener(v->openFile(entry));image.setOnClickListener(v->openFile(entry));card.setOnClickListener(v->openFile(entry));card.setContentDescription(title+" · "+artist+" · アプリ内で再生");card.setOnLongClickListener(v->{entryMenu(v,entry);return true;});}
+        else if (entry.status().equals("complete")) {names.setOnClickListener(v->openFile(entry, collection));image.setOnClickListener(v->openFile(entry, collection));card.setOnClickListener(v->openFile(entry, collection));card.setContentDescription(title+" · "+artist+(processed?" · Studio 加工済み":"")+" · アプリ内で再生");card.setOnLongClickListener(v->{entryMenu(v,entry);return true;});}
         else line.addView(iconButton(UiIcon.Kind.RETRY, "再試行", v -> retry(entry)));
+        if (entry.status().equals("complete") && !entry.contentUri().isBlank())
+            line.addView(iconButton(UiIcon.Kind.WAVE, "Studio で開く", v -> StudioActivity.open(this, entry.contentUri(), entry.title())));
         line.addView(iconButton(UiIcon.Kind.MORE, "音源の操作", v -> entryMenu(v, entry)));
         card.addView(line);
         if (entry.active()) {
@@ -654,64 +812,71 @@ public final class MainActivity extends Activity {
         }
         return card;
     }
-    private void tabs() { tintNav(searchTab, !library && !pitchMode); tintNav(libraryTab, library); tintNav(pitchTab, pitchMode); }
+    private void tabs() {
+        tintNav(searchTab, isSearch());
+        tintNav(libraryTab, library);
+        tintNav(pitchTab, pitchMode || studioHub);
+    }
+
     private void tintNav(LinearLayout item, boolean active) {
-        int color = active ? TEXT : MUTED;
-        ((ImageView) item.getChildAt(0)).getDrawable().setTint(color);
-        ((TextView) item.getChildAt(1)).setTextColor(color);
-        item.setBackground(ripple(active ? CARD : Color.TRANSPARENT, 17, 0x22ffffff));
+        int color = active ? tone.accent() : tone.secondary();
+        item.getChildAt(0).setAlpha(active ? 1 : 0);
+        ((ImageView) item.getChildAt(1)).getDrawable().setTint(color);
+        ((TextView) item.getChildAt(2)).setTextColor(color);
         item.setSelected(active);
     }
+
     private LinearLayout navItem(UiIcon.Kind kind, String label, String description, View.OnClickListener click) {
-        LinearLayout nav = column(); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(6), dp(8), dp(6), dp(8)); nav.setMinimumHeight(dp(57));
-        ImageView icon = new ImageView(this); icon.setImageDrawable(new UiIcon(kind, MUTED)); nav.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView text = text(label, 11, MUTED, false); text.setGravity(Gravity.CENTER); nav.addView(text);
-        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO); text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout nav = column(); nav.setGravity(Gravity.CENTER); nav.setPadding(dp(4), 0, dp(4), dp(4));
+        View mark = new View(this); mark.setBackground(ui.shape(tone.accent(), 1));
+        var markBounds = new LinearLayout.LayoutParams(dp(18), dp(2)); markBounds.bottomMargin = dp(5);
+        nav.addView(mark, markBounds);
+        nav.addView(ui.symbol(kind, tone.secondary(), 21));
+        TextView text = text(label, 11, tone.secondary(), true); text.setGravity(Gravity.CENTER); nav.addView(text);
+        text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        nav.setMinimumHeight(dp(52));
+        nav.setBackground(ui.ripple(Color.TRANSPARENT, 8));
         nav.setContentDescription(description); nav.setOnClickListener(click); nav.setFocusable(true); return nav;
     }
+
     private ImageButton iconButton(UiIcon.Kind kind, String description, View.OnClickListener click) {
-        ImageButton button = new ImageButton(this); button.setImageDrawable(new UiIcon(kind, MUTED)); button.setPadding(dp(12), dp(12), dp(12), dp(12));
-        button.setScaleType(ImageView.ScaleType.FIT_CENTER); button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        button.setBackground(ripple(Color.TRANSPARENT, 18, 0x22ffffff)); button.setContentDescription(description); button.setTooltipText(description); button.setOnClickListener(click); return button;
+        ImageButton button = ui.icon(kind, description, () -> { });
+        button.setOnClickListener(click);
+        return button;
     }
     private Button compactButton(String label, UiIcon.Kind kind, View.OnClickListener click) {
-        Button button = button(label, false, click); UiIcon icon = new UiIcon(kind, MUTED); icon.setBounds(0, 0, dp(18), dp(18));
+        Button button = button(label, false, click); UiIcon icon = new UiIcon(kind, tone.secondary()); icon.setBounds(0, 0, dp(18), dp(18));
         button.setCompoundDrawables(icon, null, null, null); button.setCompoundDrawablePadding(dp(6)); button.setMinWidth(0); button.setMinimumWidth(0); return button;
     }
     private TextView clipped(String value, int size, int color, boolean bold, int lines) {
         TextView view = text(value, size, color, bold); view.setMaxLines(lines); view.setEllipsize(TextUtils.TruncateAt.END); return view;
     }
-    private void setBusy(boolean value) { busy = value; if (!library && !pitchMode && progress != null) progress.setVisibility(value ? View.VISIBLE : View.GONE); }
+    private void setBusy(boolean value) { busy = value; if (isSearch() && progress != null) progress.setVisibility(value ? View.VISIBLE : View.GONE); }
     private boolean alive(int token) { return !isFinishing() && !isDestroyed() && generation == token; }
     private void toast(String value) { Toast.makeText(this, value, Toast.LENGTH_LONG).show(); }
     private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     private LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
-    private LinearLayout card() { LinearLayout c = column(); c.setPadding(dp(12), dp(14), dp(8), dp(14)); c.setBackground(round(CARD, 16, CARD)); return c; }
+    private LinearLayout card() { LinearLayout c = column(); c.setPadding(dp(12), dp(14), dp(8), dp(14)); c.setBackground(round(tone.surface(), 16, tone.surface())); return c; }
     private TextView text(String value, int size, int color, boolean bold) {
         TextView t = new TextView(this); t.setText(value); t.setTextSize(size); t.setTextColor(color); t.setLineSpacing(dp(3), 1);
         if (bold) t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t;
     }
     private Button button(String label, boolean primary, View.OnClickListener listener) {
-        Button b = new Button(this); b.setText(label); b.setAllCaps(false); b.setTextSize(14); b.setTextColor(primary ? BG : MUTED);
-        b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setMinHeight(dp(48)); b.setMinimumHeight(dp(48)); b.setPadding(dp(12), dp(8), dp(12), dp(8));
-        StateListDrawable background = new StateListDrawable();
-        background.addState(new int[]{-android.R.attr.state_enabled}, round(BORDER, 12, BORDER));
-        background.addState(new int[]{android.R.attr.state_pressed}, round(primary ? 0xffc8c5e5 : CARD, 12, BORDER));
-        background.addState(new int[]{}, round(primary ? ACCENT : CARD, 14, primary ? ACCENT : CARD));
-        b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[]{}}, new int[]{MUTED, primary ? BG : MUTED}));
-        b.setBackground(background); b.setOnClickListener(listener); return b;
+        Button button = ui.button(label, primary ? ToneUi.Role.PRIMARY : ToneUi.Role.SECONDARY, () -> { });
+        button.setOnClickListener(listener);
+        return button;
     }
     private TextView heading(String label) {
-        TextView heading = text(label, 33, TEXT, true);
+        TextView heading = text(label, 24, tone.text(), true);
         heading.setAccessibilityHeading(true);
         return heading;
     }
     private ImageView cover() {
         ImageView image = new ImageView(this);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        image.setBackground(round(CARD, 10, CARD));
+        image.setBackground(round(tone.surface(), 10, tone.surface()));
         image.setClipToOutline(true);
-        image.setImageDrawable(new UiIcon(UiIcon.Kind.MUSIC, MUTED));
+        image.setImageDrawable(new UiIcon(UiIcon.Kind.MUSIC, tone.secondary()));
         image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return image;
     }
@@ -728,7 +893,9 @@ public final class MainActivity extends Activity {
     private void add(LinearLayout parent, View child, int top, int bottom) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(0, dp(top), 0, dp(bottom)); parent.addView(child, p); }
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     @Override protected void onSaveInstanceState(Bundle out) {
-        super.onSaveInstanceState(out); out.putBoolean("library", library); out.putInt("source", source.getSelectedItemPosition());
+        super.onSaveInstanceState(out); out.putBoolean("library", library); out.putInt("source", selectedSource);
+        out.putInt("library_kind", libraryKind); out.putString("library_collection", libraryCollection);
+        out.putBoolean("studio_hub", studioHub);
         lyricsUi.save(out);
         out.putString("player_id",playingEntry==null?"":playingEntry.id());out.putInt("player_position",player.position());
         out.putBoolean("player_expanded",player.isExpanded());out.putBoolean("player_lyrics_expanded",player.lyricsExpanded());
@@ -740,7 +907,7 @@ public final class MainActivity extends Activity {
     @Override public Object onRetainNonConfigurationInstance() {
         return new LookupState(new ArrayList<>(items), new LinkedHashSet<>(selected), collectionTitle, searched);
     }
-    @Override protected void onResume() { super.onResume(); syncPlayback(); handler.post(refresh); }
+    @Override protected void onResume() { super.onResume(); syncPlayback(); if (studioHub) showStudioHub(); handler.post(refresh); }
     @Override protected void onPause() {
         super.onPause(); handler.removeCallbacks(refresh);
         if(player!=null&&player.isPreview())pauseListening();

@@ -35,11 +35,12 @@ public record EffectChain(List<Effect> items) {
         public final String label;
         public final List<Parameter> parameters;
         Kind(String label, Parameter... parameters) { this.label = label; this.parameters = List.of(parameters); }
+
+        private static Parameter p(String name, String unit, int min, int max, int initial) {
+            return new Parameter(name, unit, min, max, initial);
+        }
     }
     public record Parameter(String label, String unit, int min, int max, int initial) { }
-    private static Parameter p(String name, String unit, int min, int max, int initial) {
-        return new Parameter(name, unit, min, max, initial);
-    }
 
     public enum Filter { BELL, LOW_SHELF, HIGH_SHELF, HIGH_PASS, LOW_PASS, NOTCH }
     public record Band(Filter filter, int hz, int gainTenths, int qHundredths, boolean enabled) {

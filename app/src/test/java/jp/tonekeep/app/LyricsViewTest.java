@@ -1,6 +1,5 @@
 package jp.tonekeep.app;
 
-import android.graphics.Color;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.widget.LinearLayout;
@@ -25,9 +24,10 @@ public class LyricsViewTest {
         LyricsView view = new LyricsView(RuntimeEnvironment.getApplication()); AtomicInteger seek = new AtomicInteger(-1); view.document(LyricsTest.sample(),seek::set);
         TextView row = (TextView)((LinearLayout)view.getChildAt(0)).getChildAt(1);
         view.position(500); Spanned first = (Spanned)row.getText(); ForegroundColorSpan[] spans = first.getSpans(0,first.length(),ForegroundColorSpan.class);
-        assertEquals(2,spans.length); assertEquals(Color.rgb(183,245,207),spans[0].getForegroundColor()); assertEquals(Color.rgb(240,244,237),spans[1].getForegroundColor());
-        view.position(1500); Spanned second = (Spanned)row.getText(); assertEquals(Color.rgb(183,245,207),second.getSpans(2,3,ForegroundColorSpan.class)[0].getForegroundColor());
-        view.position(500); Spanned backward = (Spanned)row.getText(); assertEquals(Color.rgb(240,244,237),backward.getSpans(2,3,ForegroundColorSpan.class)[0].getForegroundColor());
+        ToneTheme theme = ToneTheme.resolve(view.getContext());
+        assertEquals(2,spans.length); assertEquals(theme.signal(),spans[0].getForegroundColor()); assertEquals(theme.text(),spans[1].getForegroundColor());
+        view.position(1500); Spanned second = (Spanned)row.getText(); assertEquals(theme.signal(),second.getSpans(2,3,ForegroundColorSpan.class)[0].getForegroundColor());
+        view.position(500); Spanned backward = (Spanned)row.getText(); assertEquals(theme.text(),backward.getSpans(2,3,ForegroundColorSpan.class)[0].getForegroundColor());
         row.performClick(); assertEquals(100,seek.get());
     }
 }

@@ -45,7 +45,10 @@ final class PlaybackCore {
     void options(boolean shuffle,int repeat){shuffled=shuffle;repeatMode=Math.max(0,Math.min(2,repeat));queue.shuffle(shuffle);changed();}
     boolean canMove(int direction){return entry!=null&&queue.canMove(direction,repeatMode==1);}
     void select(DownloadStore.Entry e){
-        queue.select(new DownloadStore(context).all().stream().filter(x->x.status().equals("complete")&&!x.contentUri().isBlank()).map(DownloadStore.Entry::id).collect(java.util.stream.Collectors.toList()),e.id(),shuffled);
+        select(e, new DownloadStore(context).all());
+    }
+    void select(DownloadStore.Entry e, List<DownloadStore.Entry> collection) {
+        queue.select(collection.stream().filter(x->x.status().equals("complete")&&!x.contentUri().isBlank()).map(DownloadStore.Entry::id).collect(java.util.stream.Collectors.toList()),e.id(),shuffled);
         playEntry(e);
     }
     private void playEntry(DownloadStore.Entry e){load(Uri.parse(e.contentUri()),e.title(),false,0,0);track(e,new TrackMetadata.Store(context).find(e.id(),e.contentUri()));}

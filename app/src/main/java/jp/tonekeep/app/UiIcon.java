@@ -10,7 +10,7 @@ import android.graphics.drawable.Drawable;
 /** Small vector icons, with consistent strokes at any screen density. */
 final class UiIcon extends Drawable {
     enum Kind { SEARCH, LIBRARY, KEY, DOWNLOAD, FOLDER, LIST, MORE, CLOSE, PLAY, PAUSE, RETRY, INFO, LINK, MINUS, PLUS, CHECK, MUSIC,
-        DOWN, EXPAND, PREVIOUS, NEXT, SHUFFLE, REPEAT, REPEAT_ONE, SHARE, PLAY_SOLID, PAUSE_SOLID }
+        DOWN, EXPAND, PREVIOUS, NEXT, SHUFFLE, REPEAT, REPEAT_ONE, SHARE, PLAY_SOLID, PAUSE_SOLID, BACK, FORWARD, UNDO, REDO, GRIP, RANGE, COMPARE, WAVE, ALBUM, SETTINGS }
     private final Kind kind;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     UiIcon(Kind kind, int color) { this.kind = kind; paint.setColor(color); paint.setStrokeWidth(1.8f); paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND); paint.setStyle(Paint.Style.STROKE); }
@@ -35,6 +35,24 @@ final class UiIcon extends Drawable {
             case PLUS -> { line(canvas, 5, 12, 19, 12); line(canvas, 12, 5, 12, 19); }
             case CHECK -> path(canvas, 4, 12, 9, 17, 20, 6);
             case MUSIC -> { path(canvas, 10, 17, 10, 5, 20, 3, 20, 15); canvas.drawOval(4, 15, 10, 20, paint); canvas.drawOval(14, 13, 20, 18, paint); }
+            case BACK -> path(canvas,15,5,8,12,15,19);
+            case FORWARD -> path(canvas,9,5,16,12,9,19);
+            case UNDO, REDO -> {
+                int mirror = canvas.save();
+                if (kind == Kind.REDO) { canvas.translate(24, 0); canvas.scale(-1, 1); }
+                path(canvas,9,5,4,10,9,15);
+                Path curve = new Path();
+                curve.moveTo(4,10); curve.lineTo(14,10); curve.cubicTo(22,10,22,20,14,20);
+                canvas.drawPath(curve,paint); canvas.restoreToCount(mirror);
+            }
+            case GRIP -> {
+                for (int x = 9; x <= 15; x += 6) for (int y = 5; y <= 19; y += 7) canvas.drawCircle(x,y,.75f,paint);
+            }
+            case RANGE -> { path(canvas,8,5,4,5,4,19,8,19); path(canvas,16,5,20,5,20,19,16,19); line(canvas,8,12,16,12); }
+            case COMPARE -> { path(canvas,4,8,20,8,16,4); path(canvas,20,16,4,16,8,20); }
+            case WAVE -> path(canvas,2,12,5,12,8,5,11,19,14,8,17,15,19,12,22,12);
+            case ALBUM -> { canvas.drawRoundRect(3,3,21,21,2,2,paint); canvas.drawCircle(12,12,5,paint); canvas.drawCircle(12,12,.6f,paint); }
+            case SETTINGS -> { line(canvas,4,6,20,6); line(canvas,4,12,20,12); line(canvas,4,18,20,18); line(canvas,8,4,8,8); line(canvas,15,10,15,14); line(canvas,10,16,10,20); }
             case DOWN -> path(canvas,5,9,12,16,19,9);
             case EXPAND -> { path(canvas,14,4,20,4,20,10);line(canvas,20,4,13,11);path(canvas,4,14,4,20,10,20);line(canvas,4,20,11,13); }
             case PREVIOUS, NEXT -> { boolean next=kind==Kind.NEXT;int s=canvas.save();if(!next){canvas.translate(24,0);canvas.scale(-1,1);}paint.setStyle(Paint.Style.FILL);Path p=new Path();p.moveTo(5,5);p.lineTo(16,12);p.lineTo(5,19);p.close();canvas.drawPath(p,paint);canvas.drawRoundRect(18,5,20,19,.5f,.5f,paint);paint.setStyle(Paint.Style.STROKE);canvas.restoreToCount(s); }

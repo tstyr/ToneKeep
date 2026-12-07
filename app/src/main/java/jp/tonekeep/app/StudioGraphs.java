@@ -7,6 +7,7 @@ import android.graphics.Path;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 import jp.tonekeep.app.studio.analysis.VocalAnalyzer;
 import jp.tonekeep.app.studio.engine.Biquad;
 import jp.tonekeep.app.studio.model.EffectChain;
@@ -49,71 +50,258 @@ final class StudioGraphs {
     }
 
     static final class Wave extends Plot {
-        private final IntConsumer seek;
+        private enum Gesture { PLAYHEAD, RANGE_START, RANGE_END, SELECTION }
+        private final IntConsumer seek, scrub;
         private final Range selected;
+        private final ScaleGestureDetector pinch;
         private float[] values = new float[0];
-        private int duration, position, rangeStart, rangeEnd, down;
-        private boolean selecting;
-        Wave(Context context, Colors colors, IntConsumer seek, Range selected) {
-            super(context, colors, "波形。再生位置は下のスライダーでも変更できます。");
+        private int duration, position, rangeStart, rangeEnd, down, pendingStart, pendingEnd, dragPosition = -1;
+        private double first, span;
+        private float lastFocus;
+        private boolean selecting, looping, touching, pinched, moved;
+        private float downX;
+        private Gesture gesture;
+
+        Wave(Context context, Colors colors, IntConsumer seek, IntConsumer scrub, Range selected) {
+            super(context, colors, "波形・再生位置");
             this.seek = seek;
+            this.scrub = scrub;
             this.selected = selected;
+            setClickable(true);
+            pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                    pinched = true;
+                    lastFocus = detector.getFocusX();
+                    dragPosition = -1;
+                    scrub.accept(-1);
+                    return true;
+                }
+
+                @Override public boolean onScale(ScaleGestureDetector detector) {
+                    double focus = lastFocus / Math.max(1, getWidth());
+                    double anchor = first + focus * span;
+                    span = Math.max(Math.min(duration, 1000), Math.min(duration, span / detector.getScaleFactor()));
+                    lastFocus = detector.getFocusX();
+                    first = anchor - span * lastFocus / Math.max(1, getWidth());
+                    clampWindow();
+                    invalidate();
+                    return true;
+                }
+            });
+            pinch.setQuickScaleEnabled(false);
         }
+
         void audio(StudioTasks.Audio audio) {
             duration = audio == null ? 0 : audio.ms();
             values = audio == null ? new float[0] : audio.wave();
+            span = duration;
+            first = 0;
+            touching = selecting = false;
+            dragPosition = -1;
             invalidate();
         }
-        void positions(int current, int from, int to) {
-            position = current; rangeStart = from; rangeEnd = to; invalidate();
+
+        void restoreWindow(double start, double length) {
+            if (duration == 0 || !Double.isFinite(start) || !Double.isFinite(length) || length <= 0) return;
+            span = Math.max(Math.min(duration, 1000), Math.min(duration, length));
+            first = start;
+            clampWindow();
+            invalidate();
         }
+
+        double first() { return first; }
+        double span() { return span; }
+        boolean interacting() { return touching; }
+
+        void positions(int current, int from, int to, boolean loop, boolean follow) {
+            int end = to > 0 ? to : loop || from > 0 ? duration : 0;
+            boolean redraw = position != current || rangeStart != from || rangeEnd != end || looping != loop;
+            position = current;
+            rangeStart = from;
+            rangeEnd = end;
+            looping = loop;
+            if (follow && !touching && span > 0 && (current >= first + span || current < first)) {
+                first = current - span * .12;
+                clampWindow();
+                redraw = true;
+            }
+            if (redraw) invalidate();
+        }
+
         void selecting(boolean on) { selecting = on; }
+
+        private float dp(float value) { return value * getResources().getDisplayMetrics().density; }
+        private void clampWindow() { first = Math.max(0, Math.min(first, duration - span)); }
+        private float x(double ms) { return span > 0 ? (float) ((ms - first) * getWidth() / span) : 0; }
+        private int ms(float x) { return Math.min(duration, Math.max(0, (int) Math.round(first + x * span / Math.max(1, getWidth())))); }
+        private boolean validRange(int start, int end) { return end > start && end <= duration; }
+
         @Override protected void onDraw(Canvas canvas) {
-            float w = getWidth(), h = getHeight(), middle = h * .5f;
-            for (int i = 1; i < 8; i++) line(canvas, w * i / 8, 0, w * i / 8, h, colors.grid, 1);
-            line(canvas, 0, middle, w, middle, colors.grid, 1);
-            if (duration <= 0) return;
-            if (rangeEnd > rangeStart) {
-                paint.setColor(colors.accent);
-                paint.setAlpha(32);
+            float width = getWidth(), height = getHeight();
+            float ruler = dp(19) + Math.max(0, 9 * (getResources().getDisplayMetrics().scaledDensity
+                    - getResources().getDisplayMetrics().density));
+            float center = (height + ruler) * .5f;
+            line(canvas, 0, ruler, width, ruler, colors.grid, dp(1));
+            if (duration <= 0) {
+                label(canvas, "0:00", dp(6), ruler - dp(5));
+                line(canvas, 0, center, width, center, colors.grid, dp(1));
+                return;
+            }
+
+            double rawStep = span / Math.max(2, width / dp(66));
+            double magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(1, rawStep))));
+            double factor = rawStep / magnitude;
+            double step = magnitude * (factor <= 1 ? 1 : factor <= 2 ? 2 : factor <= 5 ? 5 : 10);
+            for (double time = Math.ceil(first / step) * step; time < first + span; time += step) {
+                float tick = x(time);
+                line(canvas, tick, ruler, tick, height, colors.grid, dp(1));
+                String tickLabel = step < 1000
+                        ? String.format(Locale.ROOT, "%d:%04.1f", (int) (time / 60000), time % 60000 / 1000)
+                        : clock((int) time);
+                paint.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
+                float inkWidth = paint.measureText(tickLabel);
+                if (tick + inkWidth + dp(6) <= width) label(canvas, tickLabel, tick + dp(4), ruler - dp(5));
+            }
+
+            boolean editingRange = touching && !pinched && gesture != Gesture.PLAYHEAD;
+            int low = editingRange ? pendingStart : rangeStart;
+            int high = editingRange ? pendingEnd : rangeEnd;
+            if (validRange(low, high)) {
+                paint.setColor(looping ? colors.secondary : colors.accent);
+                paint.setAlpha(looping ? 45 : 32);
                 paint.setStyle(Paint.Style.FILL);
-                canvas.drawRect(w * rangeStart / duration, 0, w * rangeEnd / duration, h, paint);
+                canvas.drawRect(Math.max(0, x(low)), ruler, Math.min(width, x(high)), height, paint);
                 paint.setAlpha(255);
             }
-            int count = Math.min(values.length, Math.max(1, (int) w / 3));
-            for (int i = 0; i < count; i++) {
-                int from = i * values.length / count, to = (i + 1) * values.length / count;
+            line(canvas, 0, center, width, center, colors.grid, dp(1));
+            int count = Math.max(1, (int) (width / dp(3)));
+            for (int i = 0; i < count && values.length > 0; i++) {
+                int from = Math.min(values.length - 1, (int) ((first + span * i / count) * values.length / duration));
+                int to = Math.min(values.length, Math.max(from + 1, (int) ((first + span * (i + 1) / count) * values.length / duration)));
                 float amplitude = 0;
                 for (int j = from; j < to; j++) amplitude = Math.max(amplitude, values[j]);
-                float x = (i + .5f) * w / count, bar = amplitude * h * .46f + 1;
-                line(canvas, x, middle - bar, x, middle + bar, colors.accent, 2);
+                float head = (i + .5f) * width / count, bar = amplitude * (height - ruler) * .43f + dp(.6f);
+                line(canvas, head, center - bar, head, center + bar, colors.accent, dp(1.4f));
             }
-            float x = w * position / duration;
-            line(canvas, x, 0, x, h, colors.secondary, 3);
+            if (validRange(low, high)) {
+                handle(canvas, x(low), ruler, height, true);
+                handle(canvas, x(high), ruler, height, false);
+            }
+            float playhead = x(dragPosition < 0 ? position : dragPosition);
+            line(canvas, playhead, ruler - dp(4), playhead, height, colors.secondary, dp(1.5f));
+            paint.setColor(colors.secondary);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(playhead, ruler - dp(3), dp(3), paint);
         }
+
+        private void handle(Canvas canvas, float x, float top, float bottom, boolean start) {
+            if (x < 0 || x > getWidth()) return;
+            line(canvas, x, top, x, bottom, colors.secondary, dp(1.5f));
+            paint.setColor(colors.secondary);
+            paint.setStyle(Paint.Style.FILL);
+            float width = dp(6);
+            canvas.drawRoundRect(start ? x : x - width, top + dp(3), start ? x + width : x, top + dp(21), dp(2), dp(2), paint);
+        }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (duration == 0) return false;
-            int ms = Math.max(0, Math.min(duration - 1, (int) (event.getX() * duration / getWidth())));
+            if (duration <= 0) return false;
+            pinch.onTouchEvent(event);
+            int at = ms(event.getX());
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
-                    down = ms;
-                    if (selecting) getParent().requestDisallowInterceptTouchEvent(true);
+                    touching = true;
+                    pinched = moved = false;
+                    down = at;
+                    downX = event.getX();
+                    pendingStart = rangeStart;
+                    pendingEnd = rangeEnd;
+                    gesture = selecting ? Gesture.SELECTION : Gesture.PLAYHEAD;
+                    if (!selecting && validRange(rangeStart, rangeEnd) && event.getY() > dp(18)) {
+                        double a = Math.abs(x(rangeStart) - downX), b = Math.abs(x(rangeEnd) - downX);
+                        if (Math.min(a, b) <= dp(22)) gesture = a <= b ? Gesture.RANGE_START : Gesture.RANGE_END;
+                    }
+                    getParent().requestDisallowInterceptTouchEvent(true);
                 }
+                case MotionEvent.ACTION_POINTER_DOWN -> pinched = true;
                 case MotionEvent.ACTION_MOVE -> {
-                    if (selecting) positions(position, Math.min(ms, down), Math.max(ms, down));
+                    if (pinched) break;
+                    moved |= Math.abs(event.getX() - downX) >= android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (!moved) break;
+                    if (span < duration) {
+                        if (event.getX() < dp(12)) first -= span * .02;
+                        else if (event.getX() > getWidth() - dp(12)) first += span * .02;
+                        clampWindow();
+                        at = ms(event.getX());
+                    }
+                    switch (gesture) {
+                        case RANGE_START -> pendingStart = Math.min(at, rangeEnd - 1);
+                        case RANGE_END -> pendingEnd = Math.max(at, rangeStart + 1);
+                        case SELECTION -> { pendingStart = Math.min(at, down); pendingEnd = Math.max(at, down); }
+                        case PLAYHEAD -> { dragPosition = at; scrub.accept(at); }
+                    }
+                    invalidate();
                 }
                 case MotionEvent.ACTION_UP -> {
-                    if (selecting && down != ms) selected.set(Math.min(ms, down), Math.max(ms, down));
-                    else seek.accept(ms);
-                    performClick();
+                    touching = false;
+                    dragPosition = -1;
+                    scrub.accept(-1);
+                    if (!pinched) {
+                        if (moved && gesture != Gesture.PLAYHEAD) {
+                            if (validRange(pendingStart, pendingEnd)) {
+                                selecting = false;
+                                selected.set(pendingStart, pendingEnd);
+                            }
+                        } else {
+                            seek.accept(at);
+                            performClick();
+                        }
+                    }
+                    invalidate();
+                }
+                case MotionEvent.ACTION_CANCEL -> {
+                    touching = false;
+                    dragPosition = -1;
+                    scrub.accept(-1);
+                    invalidate();
                 }
                 default -> { }
             }
             return true;
         }
+
+        @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName(android.widget.SeekBar.class.getName());
+            if (duration <= 0) return;
+            info.setRangeInfo(android.view.accessibility.AccessibilityNodeInfo.RangeInfo.obtain(
+                    android.view.accessibility.AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0, duration, position));
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+            info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        }
+
+        @Override public boolean performAccessibilityAction(int action, android.os.Bundle args) {
+            var forward = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD;
+            var back = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD;
+            var set = android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS;
+            if (duration > 0 && action == set.getId() && args != null) {
+                seek.accept(Math.round(args.getFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE)));
+                return true;
+            }
+            if (duration > 0 && (action == forward.getId() || action == back.getId())) {
+                int step = Math.max(1000, (int) (span / 12));
+                seek.accept(position + (action == forward.getId() ? step : -step));
+                return true;
+            }
+            return super.performAccessibilityAction(action, args);
+        }
     }
 
-    interface BandEdit { void update(int index, int hz, int tenths, boolean finished); }
+    private static String clock(int ms) {
+        return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60);
+    }
+
+    interface BandEdit { void update(int index, int hz, int tenths); }
 
     static final class Eq extends Plot {
         private final int rate;
@@ -121,12 +309,23 @@ final class StudioGraphs {
         private final BandEdit edit;
         private final EffectChain.Band[] bands;
         private final Biquad[] filters;
+        private final boolean enabled;
+        private final int selected, slop;
+        private final Path response = new Path();
+        private static final int[] FREQUENCIES = {50, 100, 200, 500, 1000, 2000, 5000, 10000};
         private int dragging = -1;
-        Eq(Context context, Colors colors, int rate, EffectChain.Effect eq, BandEdit edit) {
+        private EffectChain.Band initial;
+        private boolean moved;
+        private float downX, downY;
+
+        Eq(Context context, Colors colors, int rate, EffectChain.Effect eq, int selected, BandEdit edit) {
             super(context, colors, "フィルターの周波数応答。各バンドの数値は詳細から編集できます。");
             this.rate = rate;
             this.max = Math.min(20000, rate * .499);
             this.edit = edit;
+            this.enabled = eq.enabled();
+            this.selected = selected;
+            slop = ViewConfiguration.get(context).getScaledTouchSlop();
             bands = eq.bands().toArray(new EffectChain.Band[0]);
             filters = new Biquad[bands.length];
             for (int i = 0; i < bands.length; i++) update(i);
@@ -136,51 +335,77 @@ final class StudioGraphs {
         private double freq(float x) { return 20 * Math.pow(max / 20, Math.max(0, Math.min(1, x / getWidth()))); }
         private float y(double db) { return (float) (getHeight() * (.5 - Math.max(-24, Math.min(24, db)) / 48)); }
         @Override protected void onDraw(Canvas canvas) {
-            for (int db = -18; db <= 18; db += 6) line(canvas, 0, y(db), getWidth(), y(db), colors.grid, db == 0 ? 2 : 1);
-            for (int hz : new int[]{50, 100, 200, 500, 1000, 2000, 5000, 10000}) {
+            for (int db = -18; db <= 18; db += 6) {
+                line(canvas, 0, y(db), getWidth(), y(db), colors.grid, db == 0 ? 2 : 1);
+                if (db % 12 == 0) label(canvas, db == 0 ? "0 dB" : (db > 0 ? "+" : "") + db, 5, y(db) - 3);
+            }
+            for (int hz : FREQUENCIES) {
                 if (hz >= max) continue;
                 float px = x(hz);
                 line(canvas, px, 0, px, getHeight(), colors.grid, 1);
                 if (hz == 100 || hz == 1000 || hz == 10000) label(canvas, hz >= 1000 ? (hz / 1000) + "k" : "" + hz, px + 2, getHeight() - 6);
             }
-            Path path = new Path();
+            response.rewind();
             for (int i = 0; i <= getWidth(); i += 2) {
                 double db = 0, freq = freq(i);
-                for (int j = 0; j < filters.length; j++) if (bands[j].enabled()) db += filters[j].db(freq, rate);
-                if (i == 0) path.moveTo(i, y(db)); else path.lineTo(i, y(db));
+                if (enabled) {
+                    for (int j = 0; j < filters.length; j++) if (bands[j].enabled()) db += filters[j].db(freq, rate);
+                }
+                if (i == 0) response.moveTo(i, y(db)); else response.lineTo(i, y(db));
             }
-            path(canvas, path, colors.accent, 3);
+            path(canvas, response, colors.accent, 3);
             paint.setStyle(Paint.Style.FILL);
-            for (var b : bands) {
-                paint.setColor(b.enabled() ? colors.secondary : colors.text);
-                canvas.drawCircle(x(Math.min(b.hz(), max)), y(b.gainTenths() / 10d), 8 * getResources().getDisplayMetrics().density, paint);
+            for (int i = 0; i < bands.length; i++) {
+                var b = bands[i];
+                boolean active = i == (dragging < 0 ? selected : dragging);
+                float density = getResources().getDisplayMetrics().density;
+                paint.setColor(active ? colors.accent : b.enabled() ? colors.secondary : colors.text);
+                canvas.drawCircle(x(Math.min(b.hz(), max)), y(b.gainTenths() / 10d), (active ? 7 : 4) * density, paint);
             }
         }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
             float x = event.getX(), y = event.getY();
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
-                    double nearest = 36 * getResources().getDisplayMetrics().density;
+                    double nearest = 28 * getResources().getDisplayMetrics().density;
                     for (int i = 0; i < bands.length; i++) {
                         double dist = Math.hypot(x - x(Math.min(bands[i].hz(), max)), y - y(bands[i].gainTenths() / 10d));
                         if (dist < nearest) { nearest = dist; dragging = i; }
                     }
                     if (dragging < 0) return false;
+                    initial = bands[dragging];
+                    downX = x;
+                    downY = y;
+                    moved = false;
                     getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 case MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                     if (dragging < 0) return false;
-                    int hz = (int) Math.round(freq(x));
-                    int db = Math.max(-240, Math.min(240, Math.round(480 * (.5f - y / getHeight()))));
-                    var band = bands[dragging];
-                    bands[dragging] = new EffectChain.Band(band.filter(), hz, db, band.qHundredths(), band.enabled());
-                    update(dragging);
-                    boolean finished = event.getActionMasked() == MotionEvent.ACTION_UP;
-                    edit.update(dragging, hz, db, finished);
-                    if (finished) { dragging = -1; performClick(); }
+                    moved |= Math.hypot(x - downX, y - downY) > slop;
+                    if (moved) {
+                        int hz = (int) Math.round(freq(x));
+                        int db = Math.max(-240, Math.min(240, Math.round(480 * (.5f - y / getHeight()))));
+                        bands[dragging] = new EffectChain.Band(initial.filter(), hz, db, initial.qHundredths(), initial.enabled());
+                        update(dragging);
+                    }
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                        int index = dragging;
+                        dragging = -1;
+                        performClick();
+                        var band = bands[index];
+                        edit.update(index, band.hz(), band.gainTenths());
+                    }
                     invalidate();
                 }
-                case MotionEvent.ACTION_CANCEL -> dragging = -1;
+                case MotionEvent.ACTION_CANCEL -> {
+                    if (dragging >= 0) {
+                        bands[dragging] = initial;
+                        update(dragging);
+                        dragging = -1;
+                        invalidate();
+                    }
+                }
                 default -> { }
             }
             return true;
@@ -196,6 +421,7 @@ final class StudioGraphs {
         private float low, high, first, span, down, last;
         private int playhead;
         private boolean moved;
+        private final Path trace = new Path();
 
         Pitch(Context context, Colors colors, StudioTasks.Comparison data, String units, IntConsumer seek) {
             super(context, colors, "ピッチグラフ。ピンチで拡大、横にドラッグで移動、タップでシーク。");
@@ -223,7 +449,7 @@ final class StudioGraphs {
             }
             pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector detector) {
-                    float at = detector.getFocusX() / getWidth(), fixed = first + span * at;
+                    float at = fraction(detector.getFocusX()), fixed = first + span * at;
                     span = Math.max(Math.min(500, totalEnd - totalStart), Math.min(totalEnd - totalStart, span / detector.getScaleFactor()));
                     first = Math.max(totalStart, Math.min(totalEnd - span, fixed - span * at));
                     moved = true;
@@ -232,8 +458,18 @@ final class StudioGraphs {
                 }
             });
         }
-        void position(int ms) { playhead = ms; invalidate(); }
-        private float x(double ms) { return (float) ((ms - first) / span * getWidth()); }
+        void position(int ms) {
+            if (playhead == ms) return;
+            playhead = ms;
+            invalidate();
+        }
+        private float axis() {
+            float size = getResources().getDisplayMetrics().scaledDensity;
+            return Math.min(getWidth() * .32f, dp(8) + (units.equals("Hz") || units.equals("日本式") ? 54 : 35) * size);
+        }
+        private float width() { return Math.max(1, getWidth() - axis()); }
+        private float fraction(float coordinate) { return Math.max(0, Math.min(1, (coordinate - axis()) / width())); }
+        private float x(double ms) { return axis() + (float) ((ms - first) / span * width()); }
         private float dp(float value) { return value * getResources().getDisplayMetrics().density; }
         private float y(double value) {
             return dp(12) + (float) ((high - value) / (high - low) * (getHeight() - dp(40)));
@@ -242,7 +478,7 @@ final class StudioGraphs {
             for (int i = 0; i <= 4; i++) {
                 double value = low + (high - low) * i / 4;
                 float py = y(value);
-                line(canvas, 0, py, getWidth(), py, colors.grid, 1);
+                line(canvas, axis(), py, getWidth(), py, colors.grid, 1);
                 String text = switch (units) {
                     case "Hz" -> Math.round(VocalAnalyzer.hz(value)) + " Hz";
                     case "日本式" -> VocalAnalyzer.japanese(VocalAnalyzer.hz(value));
@@ -251,18 +487,22 @@ final class StudioGraphs {
                 };
                 label(canvas, text, dp(3), py + dp(4));
             }
-            for (int index = 0; index < 5; index++) {
-                float x = getWidth() * index / 5f;
+            int ticks = Math.max(2, Math.min(5, (int) (width() / (50 * getResources().getDisplayMetrics().scaledDensity))));
+            for (int index = 0; index < ticks; index++) {
+                float x = axis() + width() * index / ticks;
                 line(canvas, x, 0, x, getHeight() - dp(20), colors.grid, 1);
-                double ms = first + span * index / 5.0;
+                double ms = first + span * index / (double) ticks;
                 label(canvas, String.format(Locale.ROOT, "%.1f s", ms / 1000), x + dp(3), getHeight() - dp(5));
             }
+            canvas.save();
+            canvas.clipRect(axis(), 0, getWidth(), getHeight());
             pitches(canvas, data.original(), false, colors.accent);
             if (data.processed() != null) pitches(canvas, data.processed(), true, colors.secondary);
             line(canvas, x(playhead), 0, x(playhead), getHeight(), colors.secondary, 2);
+            canvas.restore();
         }
         private void pitches(Canvas canvas, VocalAnalyzer.Result result, boolean wet, int color) {
-            Path path = new Path();
+            trace.rewind();
             boolean open = false;
             for (var frame : result.frames()) {
                 double ms = wet && result != data.original() ? data.sourceStart() + frame.ms() * data.speed() : frame.ms();
@@ -273,28 +513,31 @@ final class StudioGraphs {
                     continue;
                 }
                 double value = units.equals("cent") ? VocalAnalyzer.cents(frame.hz()) : VocalAnalyzer.midi(frame.hz());
-                if (open) path.lineTo(x(ms), y(value));
-                else path.moveTo(x(ms), y(value));
+                if (open) trace.lineTo(x(ms), y(value));
+                else trace.moveTo(x(ms), y(value));
                 open = true;
             }
-            path(canvas, path, color, 3);
+            path(canvas, trace, color, 3);
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
             pinch.onTouchEvent(event);
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> { down = last = event.getX(); moved = false; }
-                case MotionEvent.ACTION_POINTER_DOWN -> getParent().requestDisallowInterceptTouchEvent(true);
+                case MotionEvent.ACTION_POINTER_DOWN -> {
+                    moved = true;
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 case MotionEvent.ACTION_MOVE -> {
                     if (!pinch.isInProgress() && Math.abs(event.getX() - down) > 10 && span < totalEnd - totalStart) {
                         getParent().requestDisallowInterceptTouchEvent(true);
                         moved = true;
-                        first = Math.max(totalStart, Math.min(totalEnd - span, first + (last - event.getX()) * span / getWidth()));
+                        first = Math.max(totalStart, Math.min(totalEnd - span, first + (last - event.getX()) * span / width()));
                         invalidate();
                     }
                     last = event.getX();
                 }
                 case MotionEvent.ACTION_UP -> {
-                    if (!moved) { seek.accept((int) (first + event.getX() * span / getWidth())); performClick(); }
+                    if (!moved) { seek.accept((int) (first + fraction(event.getX()) * span)); performClick(); }
                 }
                 default -> { }
             }
@@ -384,6 +627,55 @@ final class StudioGraphs {
                 }
                 path(canvas, trace, color, 2 + formant);
             }
+        }
+    }
+
+    static final class Trace extends Plot {
+        private final StudioTasks.Comparison data;
+        private final boolean deviation;
+        private final Path trace = new Path();
+        private static final int[] CENTS = {25, 0, -25};
+        private static final int[] LEVELS = {-15, -30, -45};
+
+        Trace(Context context, Colors colors, StudioTasks.Comparison data, boolean deviation) {
+            super(context, colors, deviation ? "音程偏差の時系列" : "音量の時系列");
+            this.data = data;
+            this.deviation = deviation;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            for (int tick : deviation ? CENTS : LEVELS) {
+                float y = ordinate(tick);
+                line(canvas, 0, y, getWidth(), y, colors.grid, 1);
+                label(canvas, tick + (deviation ? " ¢" : " dBFS"), 6, y - 3);
+            }
+            series(canvas, data.original(), false, colors.accent);
+            if (data.processed() != null) series(canvas, data.processed(), true, colors.secondary);
+        }
+
+        private float ordinate(double value) {
+            double top = deviation ? 50 : 0;
+            double bottom = deviation ? -50 : -60;
+            return (float) ((top - Math.max(bottom, Math.min(top, value))) / (top - bottom) * getHeight());
+        }
+
+        private void series(Canvas canvas, VocalAnalyzer.Result result, boolean processed, int color) {
+            var original = data.original().frames();
+            if (original.isEmpty()) return;
+            int start = data.sourceStart();
+            int duration = Math.max(1, original.get(original.size() - 1).ms() - start + VocalAnalyzer.HOP_MS);
+            trace.rewind();
+            boolean continuing = false;
+            for (var frame : result.frames()) {
+                double value = deviation ? VocalAnalyzer.cents(frame.hz()) : frame.level();
+                if (!Double.isFinite(value)) { continuing = false; continue; }
+                double elapsed = processed && result != data.original() ? frame.ms() * data.speed() : frame.ms() - start;
+                float x = (float) (elapsed * getWidth() / duration);
+                if (continuing) trace.lineTo(x, ordinate(value));
+                else trace.moveTo(x, ordinate(value));
+                continuing = true;
+            }
+            path(canvas, trace, color, 2);
         }
     }
 

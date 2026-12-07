@@ -3,11 +3,8 @@ package jp.tonekeep.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
-import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -16,16 +13,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.text.InputType;
-import android.text.TextUtils;
-import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -50,13 +43,11 @@ import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
-public final class StudioActivity extends Activity {
+public final class StudioActivity extends ToneActivity {
     private static final int AUDIO = 7401, IMPORT_PRESET = 7402, EXPORT_PRESET = 7403, EXPORT_ANALYSIS = 7404;
-    private enum Page { VOICE, EQ, EFFECTS, ANALYSIS }
-    private record Palette(int bg, int panel, int lines, int text, int muted, int accent, int accentInk, int secondary) {
-        StudioGraphs.Colors graph() { return new StudioGraphs.Colors(panel, lines, muted, accent, secondary); }
-    }
-    private record Retained(String projectId, EditHistory history) { }
+    enum Page { VOICE, EQ, EFFECTS, ANALYSIS }
+    private record Retained(String projectId, EditHistory history, StudioSettings comparisonA,
+                            StudioSettings comparisonB, StudioTasks.Comparison analysis) { }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -70,16 +61,19 @@ public final class StudioActivity extends Activity {
     private StudioTasks.Comparison analysis;
     private StudioTransport transport;
     private EffectChain.Kind monitor;
-    private Palette palette;
+    private StudioChrome chrome;
     private Page page = Page.VOICE;
     private StudioGraphs.Wave wave;
     private StudioGraphs.Pitch pitchGraph;
-    private TextView name, meta, clock, status, meters;
-    private Button play, original, processed, undo, redo, preset, loopButton, cancel;
-    private SeekBar seek;
-    private LinearLayout editor, tabs, workspace;
+    private StudioPanels panels;
+    private TextView meta, clock, status;
+    private LinearLayout editor, tabs;
+    private final int[] panelScroll = new int[Page.values().length];
+    private int eqBand;
+    private boolean showAnalysisDetails;
+    private double restoredWaveStart, restoredWaveSpan;
     private int position, audioImport;
-    private boolean wet = true, match = true, loop, seeking, resumed, pendingPlay;
+    private boolean wet = true, match = true, loop, resumed, pendingPlay;
     private boolean selectedAnalysis, compareAnalysis = true;
     private String pitchUnits = "音名", lastMessage = "", documentText;
     private StudioSettings comparisonA, comparisonB;
@@ -90,7 +84,7 @@ public final class StudioActivity extends Activity {
             if (!resumed) return;
             boolean playing = transport.playing();
             int now = transport.position();
-            if (!seeking && clip != null && playing) {
+            if (!wave.interacting() && clip != null && playing) {
                 position = now;
                 if (loop && position >= loopEnd()) moveTo(loopStart(), true);
                 updateTimeline();
@@ -105,13 +99,16 @@ public final class StudioActivity extends Activity {
         activity.startActivity(intent);
     }
 
+    static void openProject(Activity activity, String projectId) {
+        activity.startActivity(new Intent(activity, StudioActivity.class).putExtra("studio_project", projectId));
+    }
+
+    static void newEdit(Activity activity) {
+        activity.startActivity(new Intent(activity, StudioActivity.class).putExtra("studio_new", true));
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        setTheme(dark ? R.style.AppTheme : android.R.style.Theme_Material_Light_NoActionBar);
-        palette = dark
-                ? new Palette(0xff111116, 0xff1e1e26, 0xff353443, 0xfff1eff8, 0xffb7b3c8, 0xffcfc4ff, 0xff261751, 0xff6fdbc1)
-                : new Palette(0xfff7f6fb, 0xffeeebf7, 0xffddd7ea, 0xff231d30, 0xff5e566e, 0xff5c419f, Color.WHITE, 0xff087967);
         store = new StudioProjectStore(this);
         downloads = new DownloadStore(this);
         transport = new StudioTransport(this, this::transportChanged, this::previewEnded, this::showError);
@@ -121,17 +118,35 @@ public final class StudioActivity extends Activity {
             wet = state.getBoolean("wet", true);
             match = state.getBoolean("match", true);
             loop = state.getBoolean("loop");
+            pitchUnits = state.getString("pitch_units", "音名");
+            selectedAnalysis = state.getBoolean("analysis_range");
+            compareAnalysis = state.getBoolean("analysis_compare", true);
+            showAnalysisDetails = state.getBoolean("analysis_details");
+            eqBand = state.getInt("eq_band");
+            int[] previousScroll = state.getIntArray("panel_scroll");
+            if (previousScroll != null && previousScroll.length == panelScroll.length)
+                System.arraycopy(previousScroll, 0, panelScroll, 0, panelScroll.length);
+            restoredWaveStart = state.getDouble("wave_first");
+            restoredWaveSpan = state.getDouble("wave_span");
         }
         retained = getLastNonConfigurationInstance() instanceof Retained previous ? previous : null;
         transport.select(wet);
         transport.match(match);
-        build(dark);
+        build();
+        if (state != null && state.getBoolean("wave_folded")) chrome.fold(true);
         if (state != null) {
             var restored = store.project(state.getString("project", ""));
             if (restored != null) { select(restored, position); return; }
+            if (getIntent().getBooleanExtra("studio_new", false)) return;
         }
         Intent intent = getIntent();
-        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+        String projectId = intent.getStringExtra("studio_project");
+        if (projectId != null) {
+            var selected = store.project(projectId);
+            if (selected != null) select(selected, 0);
+        } else if (intent.getBooleanExtra("studio_new", false)) {
+            chooseAudio();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
             @SuppressWarnings("deprecation") Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             if (uri == null && intent.getClipData() != null) uri = intent.getClipData().getItemAt(0).getUri();
             if (uri != null) importAudio(uri, true);
@@ -145,7 +160,7 @@ public final class StudioActivity extends Activity {
     }
 
     @Override public Object onRetainNonConfigurationInstance() {
-        return project == null ? null : new Retained(project.id(), history);
+        return project == null ? null : new Retained(project.id(), history, comparisonA, comparisonB, analysis);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -156,6 +171,16 @@ public final class StudioActivity extends Activity {
         state.putBoolean("wet", wet);
         state.putBoolean("match", match);
         state.putBoolean("loop", loop);
+        state.putString("pitch_units", pitchUnits);
+        state.putBoolean("analysis_range", selectedAnalysis);
+        state.putBoolean("analysis_compare", compareAnalysis);
+        state.putBoolean("analysis_details", showAnalysisDetails);
+        state.putBoolean("wave_folded", chrome.folded());
+        state.putDouble("wave_first", wave.first());
+        state.putDouble("wave_span", wave.span());
+        state.putInt("eq_band", eqBand);
+        panelScroll[page.ordinal()] = chrome.editorScroll.getScrollY();
+        state.putIntArray("panel_scroll", panelScroll);
     }
 
     @Override protected void onResume() {
@@ -181,121 +206,43 @@ public final class StudioActivity extends Activity {
         super.onDestroy();
     }
 
-    private void build(boolean dark) {
-        LinearLayout root = column();
-        root.setBackgroundColor(palette.bg);
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                var controller = getWindow().getInsetsController();
-                if (controller != null) {
-                    int flags = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                    controller.setSystemBarsAppearance(dark ? 0 : flags, flags);
-                }
-            } else {
-                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
-                v.setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-            }
-            return insets;
-        });
-        LinearLayout header = row();
-        header.setPadding(dp(8), 0, dp(12), 0);
-        header.addView(icon("‹", "戻る", this::finish));
-        var heading = text("Studio", 24, palette.text, true);
-        heading.setAccessibilityHeading(true);
-        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(undo = icon("↶", "元に戻す", () -> historyStep(false)));
-        header.addView(redo = icon("↷", "やり直す", () -> historyStep(true)));
-        header.addView(icon("⋯", "プロジェクト操作", this::projectMenu));
-        root.addView(header);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout center = column();
-        center.setGravity(Gravity.CENTER_HORIZONTAL);
-        workspace = column();
-        workspace.setPadding(dp(16), dp(8), dp(16), dp(20));
-        center.addView(workspace, new LinearLayout.LayoutParams(Math.min(getResources().getDisplayMetrics().widthPixels, dp(780)), -2));
-        scroll.addView(center);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        name = text("音源を選択", 22, palette.text, true);
-        name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
-        add(workspace, name, 1);
-        meta = text("", 13, palette.muted, false);
-        add(workspace, meta, 3);
-        LinearLayout sources = row();
-        weight(sources, button("ファイル", false, this::chooseAudio));
-        weight(sources, button("ライブラリ", false, this::library));
-        weight(sources, button("プロジェクト", false, this::projects));
-        add(workspace, sources, 4);
-
-        wave = new StudioGraphs.Wave(this, palette.graph(), ms -> moveTo(ms, transport.playing()),
-                (a, b) -> { setRange(a, b, history.current().scope()); wave.selecting(false); renderEditor(); });
-        wave.setBackground(shape(palette.panel, 12));
-        var graph = new LinearLayout.LayoutParams(-1, dp(94)); graph.topMargin = dp(10);
-        workspace.addView(wave, graph);
-        seek = new SeekBar(this);
-        seek.setContentDescription("再生位置");
-        seek.setMinHeight(dp(40));
-        seek.setProgressTintList(ColorStateList.valueOf(palette.accent));
-        seek.setThumbTintList(ColorStateList.valueOf(palette.accent));
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar view, int value, boolean user) {
-                if (!user || source == null) return;
-                position = value;
-                updateTimeline();
-                if (!seeking) moveTo(value, transport.playing());
-            }
-            @Override public void onStartTrackingTouch(SeekBar view) { seeking = true; }
-            @Override public void onStopTrackingTouch(SeekBar view) { seeking = false; moveTo(view.getProgress(), transport.playing()); }
-        });
-        workspace.addView(seek);
-        clock = text("0:00 / 0:00", 12, palette.muted, false);
-        clock.setGravity(Gravity.END);
-        add(workspace, clock, 0);
-        LinearLayout controls = row();
-        weight(controls, play = button("再生", true, this::togglePlay));
-        weight(controls, original = button("Original", false, () -> setWet(false)));
-        weight(controls, processed = button("Processed", true, () -> setWet(true)));
-        weight(controls, loopButton = button("Loop", false, () -> { loop = !loop; updateActions(); }));
-        add(workspace, controls, 5);
-        LinearLayout comparisons = row();
-        weight(comparisons, button("比較設定", false, this::compareMenu));
-        weight(comparisons, button("編集範囲", false, this::rangeDialog));
-        add(workspace, comparisons, 2);
-        status = text("", 12, palette.muted, false);
-        status.setVisibility(View.GONE);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(workspace, status, 4);
-        cancel = button("処理を中止", false, () -> {
-            if (tasks != null) tasks.cancel();
-            handler.removeCallbacks(previewChange);
-            pendingPlay = false;
-            working(false);
-            updateActions();
-            setStatus("処理を中止しました");
-        });
-        cancel.setVisibility(View.GONE);
-        add(workspace, cancel, 3);
-
-        tabs = row();
-        add(workspace, tabs, 9);
-        editor = column();
-        add(workspace, editor, 9);
-
-        LinearLayout bottom = row();
-        bottom.setPadding(dp(13), dp(5), dp(13), dp(7));
-        bottom.setBackgroundColor(palette.panel);
-        weight(bottom, preset = button("プリセット", false, this::presets));
-        weight(bottom, button("書き出し", true, this::exportMenu));
-        root.addView(bottom);
-        setContentView(root);
+    private void build() {
+        var events = new StudioChrome.Actions(this::finish, () -> historyStep(false), () -> historyStep(true),
+                this::projectMenu, this::sourceMenu, this::rangeDialog, this::togglePlay,
+                () -> { loop = !loop; updateActions(); updateTimeline(); }, this::compareMenu,
+                this::cancelWork, this::presets, this::exportMenu, ms -> moveTo(ms, transport.playing()),
+                this::scrubTimeline, (a, b) -> setRange(a, b, history.current().scope()));
+        chrome = new StudioChrome(this, ui, events, index -> setWet(index == 1));
+        wave = chrome.wave;
+        meta = chrome.metadata;
+        clock = chrome.clock;
+        status = chrome.status;
+        tabs = chrome.tabs;
+        editor = chrome.editor;
+        panels = new StudioPanels(this, ui, editor);
+        showContent(chrome.root);
         updateActions();
         renderEditor();
+    }
+
+    private void cancelWork() {
+        if (tasks != null) tasks.cancel();
+        handler.removeCallbacks(previewChange);
+        pendingPlay = false;
+        working(false);
+        updateActions();
+        setStatus("処理を中止しました");
+    }
+
+    private void sourceMenu() {
+        options("音源を切り替える", new String[]{"ファイルを開く", "ライブラリから選ぶ", "プロジェクトを開く"}, index -> {
+            switch (index) {
+                case 0 -> chooseAudio();
+                case 1 -> library();
+                case 2 -> projects();
+                default -> { }
+            }
+        });
     }
 
     private void select(StudioProjectStore.Project selected, int at) {
@@ -311,21 +258,26 @@ public final class StudioActivity extends Activity {
         monitor = null;
         project = selected;
         history = new EditHistory(selected.settings());
-        if (retained != null && retained.projectId.equals(selected.id())) history = retained.history;
+        if (retained != null && retained.projectId.equals(selected.id())) {
+            history = retained.history;
+            comparisonA = retained.comparisonA;
+            comparisonB = retained.comparisonB;
+            analysis = retained.analysis;
+        }
         retained = null;
         position = at;
-        name.setText(project.title());
-        meta.setText("");
+        chrome.sourceInfo(project.title(), "");
         wave.audio(null);
         setStatus("波形を作成中");
         tasks = new StudioTasks(this);
         tasks.load(project.uri(), this.<StudioTasks.Audio>reply(audio -> {
             source = audio;
-            seek.setMax(Math.max(0, audio.ms() - 1));
-            meta.setText(String.format(Locale.ROOT, "%,.0f Hz  ·  %s  ·  %s", (double) source.rate(),
-                    source.channels() == 1 ? "Mono" : source.channels() == 2 ? "Stereo" : source.channels() + " ch", time(source.ms())));
+            chrome.sourceInfo(project.title(), String.format(Locale.ROOT, "%s  ·  %,.0f Hz  ·  %s",
+                    formatName(source), (double) source.rate(), time(source.ms())));
             position = Math.max(0, Math.min(position, source.ms() - 1));
             wave.audio(audio);
+            wave.restoreWindow(restoredWaveStart, restoredWaveSpan);
+            restoredWaveSpan = 0;
             updateActions();
             renderEditor();
             updateTimeline();
@@ -334,6 +286,29 @@ public final class StudioActivity extends Activity {
         }));
         updateActions();
         renderEditor();
+    }
+
+    private static String formatName(StudioTasks.Audio audio) {
+        String container = switch (audio.container().split(",", 2)[0]) {
+            case "wav" -> "WAV";
+            case "aiff" -> "AIFF";
+            case "mov" -> "M4A / MP4";
+            case "ogg" -> "Ogg";
+            case "matroska" -> "MKV / WebM";
+            default -> "";
+        };
+        String codec = audio.codec();
+        if (!container.isEmpty()) return container;
+        if (codec.startsWith("pcm_")) return "PCM";
+        return switch (codec) {
+            case "mp3" -> "MP3";
+            case "aac" -> "AAC";
+            case "alac" -> "ALAC";
+            case "flac" -> "FLAC";
+            case "opus" -> "Opus";
+            case "vorbis" -> "Vorbis";
+            default -> codec.isBlank() ? "音声" : codec.toUpperCase(Locale.ROOT);
+        };
     }
 
     private void openProject(String uri, String title) {
@@ -424,17 +399,17 @@ public final class StudioActivity extends Activity {
 
     private void projectMenu() {
         if (project == null) {
-            options("Studio", new String[]{"プロジェクト一覧", "書き出し履歴"}, i -> { if (i == 0) projects(); else exportHistory(); });
+            options("Studio", new String[]{"プロジェクト一覧", "書き出し履歴", "外観"}, i -> { if (i == 0) projects(); else if (i == 1) exportHistory(); else tone.appearance(this); });
             return;
         }
-        options("プロジェクト", new String[]{"プロジェクト一覧", "名前を変更", "複製", "すべての加工をリセット", "プロジェクトを削除", "書き出し履歴"},
+        options("プロジェクト", new String[]{"プロジェクト一覧", "名前を変更", "複製", "すべての加工をリセット", "プロジェクトを削除", "書き出し履歴", "外観"},
                 index -> {
                     switch (index) {
                         case 0 -> projects();
                         case 1 -> nameDialog("プロジェクト名", project.title(), value -> {
                             try {
                                 project = store.save(new StudioProjectStore.Project(project.id(), project.uri(), value, history.current(), 0));
-                                name.setText(value);
+                                chrome.sourceInfo(value, meta.getText().toString());
                             } catch (Exception error) { showError(error); }
                         });
                         case 2 -> nameDialog("複製名", project.title() + " コピー", value -> {
@@ -446,6 +421,7 @@ public final class StudioActivity extends Activity {
                                     store.delete(project); finish();
                                 }).show();
                         case 5 -> exportHistory();
+                        case 6 -> tone.appearance(this);
                         default -> { }
                     }
                 });
@@ -457,7 +433,7 @@ public final class StudioActivity extends Activity {
         edited(true);
     }
 
-    private void change(StudioSettings value, boolean rebuild) {
+    void change(StudioSettings value, boolean rebuild) {
         if (history == null || value.equals(history.current())) return;
         history.change(value);
         edited(rebuild);
@@ -488,7 +464,6 @@ public final class StudioActivity extends Activity {
         working(true);
         pendingPlay = playRequested || transport.playing() || pendingPlay;
         int from = pendingPlay && transport.playing() ? transport.position() : position;
-        if (seeking) from = position;
         StudioSettings settings = history.current();
         if (settings.scope() == StudioSettings.Scope.TRIM) from = Math.max(settings.startMs(), Math.min(from, loopEnd() - 1));
         if (loop) from = Math.max(loopStart(), Math.min(from, loopEnd() - 1));
@@ -507,13 +482,10 @@ public final class StudioActivity extends Activity {
                 boolean continuePlaying = run && transport.playing();
                 transport.clip(ready, cursor, continuePlaying);
                 if (run && !continuePlaying) transport.play(cursor);
-                String level = match ? (ready.matchMeasured() ? "LUFS で音量比較" :
-                        Double.isFinite(ready.originalLufs()) && Double.isFinite(ready.processedLufs()) ? "RMS で音量比較" : "") : "";
-                String clipping = ready.render().peak() > -.1 ? "ピーク保護 " + fmt(ready.render().peak(), " dBFS") : "";
-                setStatus(level.isEmpty() ? clipping : clipping.isEmpty() ? level : level + "  ·  " + clipping);
+                setStatus(ready.render().peak() > -.1 ? "ピーク保護 " + fmt(ready.render().peak(), " dBFS") : "試聴を準備しました");
                 updateActions();
                 updateTimeline();
-                if (page == Page.EFFECTS) updateMeters();
+                if (page == Page.EFFECTS) panels.updateMeters();
             }
             @Override public void error(Exception failure) {
                 working(false);
@@ -575,7 +547,9 @@ public final class StudioActivity extends Activity {
 
     private void compareMenu() {
         if (history == null) return;
-        options("比較設定", new String[]{match ? "音量マッチを解除" : "音量マッチを使用",
+        String matching = !match || clip == null ? "" : clip.matchMeasured() ? "（LUFS）"
+                : Double.isFinite(clip.originalLufs()) && Double.isFinite(clip.processedLufs()) ? "（RMS）" : "";
+        options("比較設定", new String[]{match ? "音量を揃える" + matching + " · オン" : "音量を揃える · オフ",
                 "現在の設定を A に保存", "現在の設定を B に保存", "設定 A を適用", "設定 B を適用"}, index -> {
             switch (index) {
                 case 0 -> { match = !match; transport.match(match); if (source != null) preview(false); }
@@ -634,339 +608,31 @@ public final class StudioActivity extends Activity {
         return loop || history.current().scope() == StudioSettings.Scope.TRIM ? rangeEnd() : source.ms();
     }
 
+    void showPage(Page selected) {
+        panelScroll[page.ordinal()] = chrome.editorScroll.getScrollY();
+        page = selected;
+        renderEditor();
+    }
+
     private void renderEditor() {
-        tabs.removeAllViews();
-        for (Page tab : Page.values()) {
-            String title = switch (tab) { case VOICE -> "Voice"; case EQ -> "EQ"; case EFFECTS -> "Effects"; case ANALYSIS -> "Analysis"; };
-            Button button = button(title, page == tab, () -> { page = tab; renderEditor(); });
-            button.setSelected(page == tab);
-            weight(tabs, button);
+        if (page.equals(tabs.getTag()) && editor.getChildCount() > 0) {
+            panelScroll[page.ordinal()] = chrome.editorScroll.getScrollY();
+        }
+        if (!page.equals(tabs.getTag())) {
+            tabs.setTag(page);
+            tabs.removeAllViews();
+            tabs.addView(ui.tabs(new String[]{"ボイス", "EQ", "エフェクト", "分析"}, page.ordinal(),
+                    index -> showPage(Page.values()[index])));
         }
         editor.removeAllViews();
         pitchGraph = null;
-        meters = null;
         if (history == null) return;
-        switch (page) {
-            case VOICE -> voiceEditor();
-            case EQ -> eqEditor();
-            case EFFECTS -> effectsEditor();
-            case ANALYSIS -> analysisEditor();
-        }
+        panels.render(page);
+        int scroll = panelScroll[page.ordinal()];
+        chrome.editorScroll.post(() -> chrome.editorScroll.scrollTo(0, scroll));
     }
 
-    private void voiceEditor() {
-        Voice voice = history.current().voice();
-        slider("ピッチ", "半音", 10, -120, 120, voice.pitchTenths(), 0, n -> changeVoice(n, null, null, null, null));
-        LinearLayout formants = row();
-        weight(formants, button("フォルマント " + formantLabel(voice.mode()), false,
-                () -> options("フォルマント", new String[]{"保持", "ピッチ連動", "カスタム"},
-                        index -> changeVoice(null, StudioSettings.Formants.values()[index], null, null, null))));
-        add(editor, formants, 4);
-        if (voice.mode() == StudioSettings.Formants.CUSTOM) {
-            slider("フォルマント", "半音相当", 10, -60, 60, voice.formantTenths(), 0,
-                    n -> changeVoice(null, null, n, null, null));
-        }
-        CheckBox speed = check("通常速度モード", voice.varispeed(), enabled -> changeVoice(null, null, null, null, enabled));
-        add(editor, speed, 2);
-        slider(voice.varispeed() ? "速度" : "テンポ", "%", 1, 50, 200, voice.tempoPercent(), 100,
-                n -> changeVoice(null, null, null, n, null));
-        var correction = history.current().correction();
-        add(editor, button(correction.enabled() ? "ピッチ補正 · ON" : "ピッチ補正", false, this::correctionDialog), 9);
-    }
-
-    private void correctionDialog() {
-        var current = history.current().correction();
-        LinearLayout fields = column();
-        fields.setPadding(dp(22), 0, dp(22), dp(10));
-        add(fields, text("単音ボーカル用", 13, palette.muted, false), 4);
-        CheckBox enabled = check("ピッチ補正を有効にする", current.enabled(), value -> { });
-        fields.addView(enabled);
-        PitchCorrection.Scale[] scale = {current.scale()};
-        int[] key = {current.key()};
-        String[] scales = {"クロマチック", "メジャー", "マイナー"};
-        String[] keys = {"C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"};
-        Button scaleButton = button(scales[scale[0].ordinal()], false, () -> { });
-        scaleButton.setOnClickListener(v -> options("スケール", scales, i -> {
-            scale[0] = PitchCorrection.Scale.values()[i]; scaleButton.setText(scales[i]);
-        }));
-        Button keyButton = button("キー " + keys[key[0]], false, () -> { });
-        keyButton.setOnClickListener(v -> options("キー", keys, i -> { key[0] = i; keyButton.setText("キー " + keys[i]); }));
-        LinearLayout scaleRow = row();
-        weight(scaleRow, scaleButton); weight(scaleRow, keyButton); add(fields, scaleRow, 2);
-        EditText strength = labeledField(fields, "補正強度 (%)", current.strength());
-        EditText retune = labeledField(fields, "Retune Speed (ms)", current.retuneMs());
-        EditText tolerance = labeledField(fields, "許容偏差 (cent)", current.toleranceCents());
-        CheckBox vibrato = check("ビブラート保持", current.keepVibrato(), value -> { });
-        CheckBox formants = check("フォルマント保持", current.preserveFormants(), value -> { });
-        CheckBox selected = check("選択区間だけを補正", current.selectedOnly(), value -> { });
-        fields.addView(vibrato); fields.addView(formants); fields.addView(selected);
-        editDialog("ピッチ補正", fields, () -> {
-            if (enabled.isChecked() && selected.isChecked() && history.current().endMs() == 0) {
-                throw new IllegalArgumentException("編集範囲から補正する区間を選択してください。");
-            }
-            change(history.current().withCorrection(new PitchCorrection(enabled.isChecked(), scale[0], key[0],
-                    parse(strength, 1, 0, 100), parse(retune, 1, 10, 500), parse(tolerance, 1, 0, 50),
-                    vibrato.isChecked(), formants.isChecked(), selected.isChecked())), true);
-        });
-    }
-
-    private EditText labeledField(LinearLayout fields, String label, int value) {
-        add(fields, text(label, 13, palette.muted, false), 6);
-        EditText input = field(label, Integer.toString(value), true);
-        fields.addView(input);
-        return input;
-    }
-
-    private static String formantLabel(StudioSettings.Formants mode) {
-        return switch (mode) { case PRESERVE -> "保持"; case FOLLOW -> "ピッチ連動"; case CUSTOM -> "カスタム"; };
-    }
-
-    private void changeVoice(Integer pitch, StudioSettings.Formants mode, Integer formants, Integer tempo, Boolean speed) {
-        var old = history.current().voice();
-        change(history.current().withVoice(new Voice(pitch == null ? old.pitchTenths() : pitch, mode == null ? old.mode() : mode,
-                formants == null ? old.formantTenths() : formants, tempo == null ? old.tempoPercent() : tempo,
-                speed == null ? old.varispeed() : speed)), mode != null || speed != null);
-    }
-
-    private void slider(String label, String unit, int scale, int min, int max, int value, int reset, IntConsumer apply) {
-        LinearLayout line = row();
-        var heading = text(label, 16, palette.text, true);
-        line.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        SeekBar bar = new SeekBar(this);
-        bar.setContentDescription(label + " (" + unit + ")");
-        bar.setMax(max - min);
-        bar.setProgress(value - min);
-        bar.setMinHeight(dp(44));
-        bar.setProgressTintList(ColorStateList.valueOf(palette.accent));
-        bar.setThumbTintList(ColorStateList.valueOf(palette.accent));
-        Button readout = button(scaled(value, scale) + " " + unit, false, () -> {
-            EditText field = field(label + " (" + unit + ")", scaled(bar.getProgress() + min, scale), true);
-            var dialog = new AlertDialog.Builder(this).setTitle(label + " (" + unit + ")").setView(inset(field))
-                    .setNegativeButton("キャンセル", null).setPositiveButton("適用", null).create();
-            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                try {
-                    int next = parse(field, scale, min, max);
-                    bar.setProgress(next - min);
-                    apply.accept(next);
-                    dialog.dismiss();
-                } catch (RuntimeException invalid) { field.setError("入力範囲 " + scaled(min, scale) + "〜" + scaled(max, scale)); }
-            }));
-            dialog.show();
-        });
-        readout.setContentDescription(label + "の数値を入力");
-        line.addView(readout);
-        line.addView(icon("↺", label + "をリセット", () -> { bar.setProgress(reset - min); apply.accept(reset); }));
-        add(editor, line, 5);
-        LinearLayout slider = row();
-        slider.addView(icon("−", label + "を下げる", () -> {
-            int next = Math.max(min, bar.getProgress() + min - 1); bar.setProgress(next - min); apply.accept(next);
-        }));
-        slider.addView(bar, new LinearLayout.LayoutParams(0, -2, 1));
-        slider.addView(icon("+", label + "を上げる", () -> {
-            int next = Math.min(max, bar.getProgress() + min + 1); bar.setProgress(next - min); apply.accept(next);
-        }));
-        add(editor, slider, 0);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            boolean dragging;
-            @Override public void onProgressChanged(SeekBar view, int raw, boolean user) {
-                readout.setText(scaled(raw + min, scale) + " " + unit);
-                if (user && !dragging) apply.accept(raw + min);
-            }
-            @Override public void onStartTrackingTouch(SeekBar view) { dragging = true; }
-            @Override public void onStopTrackingTouch(SeekBar view) { dragging = false; apply.accept(view.getProgress() + min); }
-        });
-    }
-
-    private void eqEditor() {
-        var eq = history.current().effects().get(EffectChain.Kind.EQ);
-        LinearLayout controls = row();
-        weight(controls, check("EQ", eq.enabled(), enabled -> changeEffect(eq.enabled(enabled), true)));
-        weight(controls, button("EQ プリセット", false, () -> options("EQ プリセット", EffectChain.EQ_PRESETS.toArray(new String[0]),
-                index -> changeEffect(EffectChain.eqPreset(EffectChain.EQ_PRESETS.get(index)).get(EffectChain.Kind.EQ), true))));
-        add(editor, controls, 0);
-        StudioGraphs.Eq graph = new StudioGraphs.Eq(this, palette.graph(), source == null ? 48000 : source.rate(), eq,
-                (index, hz, gain, finished) -> {
-                    if (!finished) return;
-                    var current = history.current().effects().get(EffectChain.Kind.EQ);
-                    var band = current.bands().get(index);
-                    changeEffect(current.withBand(index, new EffectChain.Band(band.filter(), hz, gain, band.qHundredths(), band.enabled())).enabled(true), true);
-                });
-        editor.addView(graph, new LinearLayout.LayoutParams(-1, dp(154)));
-        for (int i = 0; i < eq.bands().size(); i++) {
-            int index = i;
-            var band = eq.bands().get(i);
-            String description = (i + 1) + "  " + bandName(band.filter()) + "  ·  " + band.hz() + " Hz  ·  "
-                    + scaled(band.gainTenths(), 10) + " dB";
-            add(editor, button(description + (band.enabled() ? "" : "  ·  OFF"), false, () -> bandDialog(index)), 3);
-        }
-    }
-
-    private String bandName(EffectChain.Filter type) {
-        return switch (type) {
-            case BELL -> "Bell"; case LOW_SHELF -> "Low Shelf"; case HIGH_SHELF -> "High Shelf";
-            case HIGH_PASS -> "High Pass"; case LOW_PASS -> "Low Pass"; case NOTCH -> "Notch";
-        };
-    }
-
-    private void bandDialog(int index) {
-        var eq = history.current().effects().get(EffectChain.Kind.EQ);
-        var band = eq.bands().get(index);
-        LinearLayout fields = column();
-        fields.setPadding(dp(22), 0, dp(22), 0);
-        EffectChain.Filter[] type = {band.filter()};
-        Button kind = button(bandName(type[0]), false, () -> { });
-        kind.setOnClickListener(v -> {
-            var choices = EffectChain.Filter.values();
-            var labels = new String[choices.length];
-            for (int i = 0; i < choices.length; i++) labels[i] = bandName(choices[i]);
-            options("フィルター形式", labels, i -> { type[0] = choices[i]; kind.setText(bandName(type[0])); });
-        });
-        var enabled = check("バンドを有効にする", band.enabled(), checked -> { });
-        EditText hz = field("周波数 (Hz)", Integer.toString(band.hz()), true);
-        EditText gain = field("ゲイン (dB)", scaled(band.gainTenths(), 10), true);
-        EditText q = field("Q", scaled(band.qHundredths(), 100), true);
-        fields.addView(kind); fields.addView(enabled); fields.addView(hz); fields.addView(gain); fields.addView(q);
-        editDialog("EQ バンド " + (index + 1), fields, () -> changeEffect(eq.withBand(index, new EffectChain.Band(
-                type[0], parse(hz, 1, 20, 20000), parse(gain, 10, -240, 240), parse(q, 100, 10, 2000), enabled.isChecked())), true));
-    }
-
-    private void effectsEditor() {
-        meters = text("", 13, palette.muted, false);
-        add(editor, meters, 0);
-        updateMeters();
-        var chain = history.current().effects();
-        for (int i = 0; i < chain.items().size(); i++) {
-            int index = i;
-            var effect = chain.items().get(i);
-            LinearLayout line = row();
-            CheckBox toggle = check("", effect.enabled(), on -> changeEffect(effect.enabled(on), false));
-            toggle.setContentDescription(effect.kind().label + " の有効化");
-            line.addView(toggle, new LinearLayout.LayoutParams(dp(48), dp(48)));
-            line.addView(button(effect.kind().label, false, () -> {
-                if (effect.kind() == EffectChain.Kind.EQ) { page = Page.EQ; renderEditor(); }
-                else effectDialog(history.current().effects().get(effect.kind()));
-            }), new LinearLayout.LayoutParams(0, -2, 1));
-            Button up = icon("↑", effect.kind().label + "を上に移動", () -> reorder(index, index - 1));
-            Button down = icon("↓", effect.kind().label + "を下に移動", () -> reorder(index, index + 1));
-            up.setEnabled(i > 0); down.setEnabled(i < chain.items().size() - 1);
-            line.addView(up); line.addView(down);
-            add(editor, line, 1);
-        }
-    }
-
-    private void updateMeters() {
-        if (meters == null) return;
-        if (clip == null) { meters.setText(""); meters.setVisibility(View.GONE); return; }
-        var value = new StringBuilder();
-        for (EffectChain.Kind kind : List.of(EffectChain.Kind.COMPRESSOR, EffectChain.Kind.DEESSER)) {
-            var meter = clip.render().meters().get(kind);
-            if (meter == null) continue;
-            if (value.length() > 0) value.append('\n');
-            value.append(kind.label).append("  ").append(fmt(meter.inputDb(), " dBFS → "))
-                    .append(fmt(meter.outputDb(), " dBFS")).append("  ·  GR ").append(fmt(meter.reductionDb(), " dB"));
-        }
-        meters.setText(value);
-        meters.setVisibility(value.length() == 0 ? View.GONE : View.VISIBLE);
-    }
-
-    private void changeEffect(EffectChain.Effect effect, boolean rebuild) {
-        change(history.current().withEffects(history.current().effects().replace(effect)), rebuild);
-    }
-    private void reorder(int from, int to) { change(history.current().withEffects(history.current().effects().move(from, to)), true); }
-
-    private void effectDialog(EffectChain.Effect effect) {
-        LinearLayout fields = column();
-        fields.setPadding(dp(22), 0, dp(22), dp(10));
-        List<EditText> inputs = new ArrayList<>();
-        for (int i = 0; i < effect.values().size(); i++) {
-            var p = effect.kind().parameters.get(i);
-            var caption = text(p.label() + (p.unit().isBlank() ? "" : " (" + p.unit() + ")"), 13, palette.muted, false);
-            add(fields, caption, 6);
-            EditText field = field(p.label(), Integer.toString(effect.value(i)), true);
-            fields.addView(field);
-            inputs.add(field);
-        }
-        if (effect.kind() == EffectChain.Kind.DENOISE) {
-            fields.addView(button(monitor == effect.kind() ? "通常の試聴に戻す" : "除去するノイズを試聴", false, () -> {
-                monitor = monitor == effect.kind() ? null : effect.kind();
-                if (monitor != null && !effect.enabled()) changeEffect(effect.enabled(true), false);
-                preview(true);
-            }));
-        }
-        fields.addView(button("設定をリセット", false, () -> {
-            var defaults = EffectChain.Effect.defaults(effect.kind());
-            for (int i = 0; i < inputs.size(); i++) inputs.get(i).setText(Integer.toString(defaults.value(i)));
-        }));
-        editDialog(effect.kind().label, fields, () -> {
-            var values = new ArrayList<Integer>();
-            for (int i = 0; i < inputs.size(); i++) {
-                var p = effect.kind().parameters.get(i);
-                values.add(parse(inputs.get(i), 1, p.min(), p.max()));
-            }
-            changeEffect(new EffectChain.Effect(effect.kind(), true, values, effect.bands()), true);
-        });
-    }
-
-    private void analysisEditor() {
-        LinearLayout actions = row();
-        weight(actions, button("分析", true, this::analyze));
-        weight(actions, button("単位 " + pitchUnits, false, () -> options("ピッチの単位", new String[]{"音名", "Hz", "日本式", "cent"},
-                index -> { pitchUnits = List.of("音名", "Hz", "日本式", "cent").get(index); renderEditor(); })));
-        add(editor, actions, 2);
-        var range = check("選択区間を分析", selectedAnalysis, checked -> selectedAnalysis = checked);
-        var compare = check("Original / Processed を比較", compareAnalysis, checked -> compareAnalysis = checked);
-        add(editor, range, 0); add(editor, compare, 0);
-        if (analysis == null) return;
-        if (!analysis.full()) add(editor, text("最大 5 分の範囲を表示中", 12, palette.muted, false), 4);
-        pitchGraph = new StudioGraphs.Pitch(this, palette.graph(), analysis, pitchUnits, ms -> moveTo(ms, transport.playing()));
-        editor.addView(pitchGraph, new LinearLayout.LayoutParams(-1, dp(182)));
-        pitchGraph.position(position);
-        var combined = analysis.processed();
-        add(editor, text(combined == null ? "Original" : "Original / Processed", 16, palette.text, true), 12);
-        var original = analysis.original();
-        var a = original.summary();
-        var b = combined == null ? null : combined.summary();
-        metric("音域・瞬間", pitchRange(a.low(), a.high()), b == null ? null : pitchRange(b.low(), b.high()));
-        metric("音域・持続 0.18 秒以上", pitchRange(a.sustainedLow(), a.sustainedHigh()), b == null ? null : pitchRange(b.sustainedLow(), b.sustainedHigh()));
-        metric("平均 / 中央", pitch(a.average()) + " / " + pitch(a.median()),
-                b == null ? null : pitch(b.average()) + " / " + pitch(b.median()));
-        metric("最頻音 / 音域幅", pitch(a.common()) + " / " + fmt(a.span(), " 半音"),
-                b == null ? null : pitch(b.common()) + " / " + fmt(b.span(), " 半音"));
-        metric("ロングトーン / 音程変動", fmt(a.longToneSeconds(), " 秒") + " / " + fmt(a.stabilityCents(), " ¢"),
-                b == null ? null : fmt(b.longToneSeconds(), " 秒") + " / " + fmt(b.stabilityCents(), " ¢"));
-        metric("ビブラート", fmt(a.vibratoHz(), " Hz") + " / ±" + fmt(a.vibratoCents(), " ¢"),
-                b == null ? null : fmt(b.vibratoHz(), " Hz") + " / ±" + fmt(b.vibratoCents(), " ¢"));
-        metric("ラウドネス / 音量変動", fmt(original.lufs(), " LUFS") + " / " + fmt(a.levelRange(), " dB"),
-                combined == null ? null : fmt(combined.lufs(), " LUFS") + " / " + fmt(b.levelRange(), " dB"));
-        add(editor, text("音域分布", 16, palette.text, true), 12);
-        editor.addView(new StudioGraphs.Distribution(this, palette.graph(), analysis), new LinearLayout.LayoutParams(-1, dp(90)));
-        metric("HNR 推定 / スペクトル傾斜", fmt(a.hnr(), " dB") + " / " + fmt(a.tilt(), " dB/oct"),
-                b == null ? null : fmt(b.hnr(), " dB") + " / " + fmt(b.tilt(), " dB/oct"));
-        metric("フォルマント F1 / F2 / F3", formants(original), combined == null ? null : formants(combined));
-        add(editor, text("スペクトル · LPC 包絡", 16, palette.text, true), 12);
-        editor.addView(new StudioGraphs.Spectrum(this, palette.graph(), analysis), new LinearLayout.LayoutParams(-1, dp(120)));
-        add(editor, text("フォルマントの時系列", 16, palette.text, true), 12);
-        editor.addView(new StudioGraphs.Formants(this, palette.graph(), analysis), new LinearLayout.LayoutParams(-1, dp(136)));
-        add(editor, button("分析結果を保存", false, this::saveAnalysis), 6);
-    }
-
-    private String formants(VocalAnalyzer.Result data) {
-        var result = new StringBuilder();
-        for (java.util.function.ToDoubleFunction<VocalAnalyzer.Frame> metric :
-                List.<java.util.function.ToDoubleFunction<VocalAnalyzer.Frame>>of(VocalAnalyzer.Frame::f1, VocalAnalyzer.Frame::f2, VocalAnalyzer.Frame::f3)) {
-            double[] values = data.frames().stream().mapToDouble(metric).filter(Double::isFinite).sorted().toArray();
-            if (result.length() > 0) result.append(" / ");
-            result.append(values.length == 0 ? "—" : Math.round(values[values.length / 2]) + " Hz");
-        }
-        return result.toString();
-    }
-
-    private void metric(String label, String a, String b) {
-        add(editor, text(label, 12, palette.muted, true), 6);
-        add(editor, text(b == null ? a : a + "    /    " + b, 14, palette.text, false), 0);
-    }
-
-    private void analyze() {
+    void analyze() {
         if (source == null) return;
         handler.removeCallbacks(previewChange);
         working(false);
@@ -985,8 +651,7 @@ public final class StudioActivity extends Activity {
                 });
     }
 
-    private String pitchRange(double low, double high) { return pitch(low) + " 〜 " + pitch(high); }
-    private String pitch(double hz) {
+    String pitch(double hz) {
         if (!Double.isFinite(hz)) return "—";
         return switch (pitchUnits) {
             case "Hz" -> fmt(hz, " Hz");
@@ -996,7 +661,7 @@ public final class StudioActivity extends Activity {
         };
     }
 
-    private void saveAnalysis() {
+    void saveAnalysis() {
         if (analysis == null) return;
         var data = analysis;
         options("分析結果の形式", new String[]{"JSON", "CSV"}, choice -> {
@@ -1191,49 +856,34 @@ public final class StudioActivity extends Activity {
         };
     }
 
+    private void scrubTimeline(int ms) {
+        if (source == null) return;
+        clock.setText(time(ms < 0 ? position : ms) + " / " + time(source.ms()));
+        if (pitchGraph != null) pitchGraph.position(ms < 0 ? position : ms);
+    }
+
     private void updateTimeline() {
-        if (source == null || seek == null) return;
-        if (!seeking) seek.setProgress(Math.min(source.ms() - 1, position));
-        clock.setText(time(position) + " / " + time(source.ms()));
+        if (source == null) return;
+        if (!wave.interacting()) scrubTimeline(-1);
         var settings = history.current();
-        wave.positions(position, settings.startMs(), settings.endMs() > 0 ? settings.endMs() : 0);
-        if (pitchGraph != null) pitchGraph.position(position);
+        wave.positions(position, settings.startMs(), settings.endMs(), loop, transport.playing());
     }
 
     private void updateActions() {
-        if (play == null) return;
-        boolean has = source != null;
-        play.setEnabled(has);
-        play.setText(transport.playing() || pendingPlay ? "一時停止" : "再生");
-        seek.setEnabled(has);
-        original.setEnabled(has);
-        processed.setEnabled(has);
-        tint(original, !wet);
-        tint(processed, wet);
-        original.setSelected(!wet); processed.setSelected(wet);
-        loopButton.setEnabled(has);
-        tint(loopButton, loop);
-        loopButton.setSelected(loop);
-        undo.setEnabled(history != null && history.canUndo());
-        redo.setEnabled(history != null && history.canRedo());
-        preset.setEnabled(history != null);
+        if (chrome == null) return;
+        chrome.renderTransport(source != null, transport.playing() || pendingPlay, loop, wet, index -> setWet(index == 1));
+        chrome.undo.setEnabled(history != null && history.canUndo());
+        chrome.redo.setEnabled(history != null && history.canRedo());
+        chrome.presets.setEnabled(history != null);
     }
 
-    private void options(String title, String[] labels, IntConsumer selected) {
-        new AlertDialog.Builder(this).setTitle(title).setItems(labels, (dialog, index) -> selected.accept(index))
-                .setNegativeButton("閉じる", null).show();
-    }
+    void options(String title, String[] labels, IntConsumer selected) { ui.sheetOptions(title, labels, selected); }
 
-    private void editDialog(String title, LinearLayout fields, Runnable confirm) {
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(fields);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(scroll)
-                .setNegativeButton("キャンセル", null).setPositiveButton("適用", null).create();
-        dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            try { confirm.run(); dialog.dismiss(); }
-            catch (Exception failure) { toast(failure.getMessage()); }
-        }));
-        dialog.show();
+    void editDialog(String title, View fields, Runnable confirm) {
+        ui.sheet(title, fields, () -> {
+            try { confirm.run(); return true; }
+            catch (Exception failure) { toast(failure.getMessage()); return false; }
+        });
     }
 
     private void nameDialog(String title, String initial, Consumer<String> save) {
@@ -1270,7 +920,7 @@ public final class StudioActivity extends Activity {
     }
 
     private void working(boolean on) {
-        if (cancel != null) cancel.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (chrome != null) chrome.cancel.setVisibility(on ? View.VISIBLE : View.GONE);
     }
 
     private void setStatus(String value) {
@@ -1281,7 +931,7 @@ public final class StudioActivity extends Activity {
     }
     private void toast(String message) { Toast.makeText(this, message == null ? "設定を確認してください。" : message, Toast.LENGTH_SHORT).show(); }
 
-    private EditText field(String label, String value, boolean number) {
+    EditText field(String label, String value, boolean number) {
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setText(value);
@@ -1293,90 +943,43 @@ public final class StudioActivity extends Activity {
         return input;
     }
 
-    private CheckBox check(String text, boolean checked, Consumer<Boolean> change) {
-        CheckBox control = new CheckBox(this);
-        control.setTextColor(palette.text);
-        control.setText(text);
-        control.setMinHeight(dp(48));
-        control.setChecked(checked);
-        control.setButtonTintList(ColorStateList.valueOf(palette.accent));
-        control.setOnCheckedChangeListener((button, on) -> change.accept(on));
-        return control;
-    }
-
-    private Button icon(String text, String description, Runnable action) {
-        Button button = button(text, false, action);
-        button.setContentDescription(description);
-        button.setTextSize(20);
-        button.setPadding(0, 0, 0, 0);
-        button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        return button;
-    }
+    StudioSettings settings() { return history.current(); }
+    StudioTasks.Audio audio() { return source; }
+    StudioTasks.Comparison analysis() { return analysis; }
+    StudioTasks.Clip previewClip() { return clip; }
+    int currentPosition() { return position; }
+    void pitchGraph(StudioGraphs.Pitch graph) { pitchGraph = graph; }
+    int eqBand() { return eqBand; }
+    void eqBand(int value) { eqBand = value; }
+    boolean selectedAnalysis() { return selectedAnalysis; }
+    void selectedAnalysis(boolean value) { selectedAnalysis = value; }
+    boolean compareAnalysis() { return compareAnalysis; }
+    void compareAnalysis(boolean value) { compareAnalysis = value; }
+    boolean showAnalysisDetails() { return showAnalysisDetails; }
+    void showAnalysisDetails(boolean value) { showAnalysisDetails = value; }
+    String pitchUnits() { return pitchUnits; }
+    void pitchUnits(String value) { pitchUnits = value; renderEditor(); }
+    EffectChain.Kind monitor() { return monitor; }
+    void monitor(EffectChain.Kind value) { monitor = value; preview(true); }
+    void seekTo(int ms) { moveTo(ms, transport.playing()); }
 
     private Button button(String label, boolean emphasis, Runnable action) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(label);
-        button.setTextSize(13);
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        button.setMinHeight(dp(48));
-        button.setMinimumHeight(dp(48));
-        button.setPadding(dp(4), 0, dp(4), 0);
-        button.setStateListAnimator(null);
-        tint(button, emphasis);
-        button.setOnClickListener(v -> action.run());
-        return button;
+        return ui.button(label, emphasis ? ToneUi.Role.PRIMARY : ToneUi.Role.SECONDARY, action);
     }
-
-    private void tint(Button button, boolean selected) {
-        int text = selected ? palette.accentInk : palette.text;
-        int fill = selected ? palette.accent : palette.panel;
-        button.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled}, new int[0]},
-                new int[]{palette.muted, text}));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf((palette.secondary & 0xffffff) | 0x35000000), shape(fill, 13), null));
-    }
-
-    private GradientDrawable shape(int color, int radius) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(radius));
-        return drawable;
-    }
-
-    private TextView text(String label, int size, int color, boolean bold) {
-        TextView text = new TextView(this);
-        text.setText(label);
-        text.setTextSize(size);
-        text.setTextColor(color);
-        if (bold) text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        return text;
-    }
-
-    private LinearLayout column() { LinearLayout view = new LinearLayout(this); view.setOrientation(LinearLayout.VERTICAL); return view; }
-    private LinearLayout row() { LinearLayout view = new LinearLayout(this); view.setGravity(Gravity.CENTER_VERTICAL); return view; }
-    private void add(LinearLayout to, View child, int top) {
-        var params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(top);
-        to.addView(child, params);
-    }
-    private void weight(LinearLayout to, View child) {
-        var params = new LinearLayout.LayoutParams(0, -2, 1);
-        params.setMargins(dp(2), 0, dp(2), 0);
-        to.addView(child, params);
-    }
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private LinearLayout column() { return ui.column(); }
+    private void add(LinearLayout to, View child, int top) { ui.add(to, child, top); }
+    private int dp(int value) { return ui.dp(value); }
     private static String time(int millis) {
         int seconds = Math.max(0, millis / 1000);
         return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
     }
-    private static String scaled(int value, int scale) {
+    static String scaled(int value, int scale) {
         return scale == 1 ? Integer.toString(value) : String.format(Locale.ROOT, scale == 10 ? "%.1f" : "%.2f", value / (double) scale);
     }
-    private static String fmt(double value, String unit) {
+    static String fmt(double value, String unit) {
         return Double.isFinite(value) ? String.format(Locale.ROOT, "%.1f%s", value, unit) : "—";
     }
-    private static int parse(EditText input, int scale, int low, int high) {
+    static int parse(EditText input, int scale, int low, int high) {
         double value = Double.parseDouble(input.getText().toString().trim().replace(',', '.')) * scale;
         if (!Double.isFinite(value) || value < low - 1e-6 || value > high + 1e-6) {
             throw new IllegalArgumentException(input.getContentDescription() + " の入力範囲 " + scaled(low, scale) + "〜" + scaled(high, scale));

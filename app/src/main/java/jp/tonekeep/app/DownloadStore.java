@@ -32,6 +32,7 @@ final class DownloadStore {
     record Batch(String id, String title, int total, int queued, int running, int complete, int failed, int cancelled) {
         String description() { return "全" + total + "曲 • 完了 " + complete + " • 処理中 " + running + " • 待機 " + queued + " • 失敗 " + failed + " • 中止 " + cancelled; }
     }
+    record Playlist(String id, String title, List<Entry> tracks) { }
     record Added(String batchId, int added, int skipped) { }
     DownloadStore(Context context) {
         Context app = context.getApplicationContext();
@@ -162,6 +163,19 @@ final class DownloadStore {
         }
         return result;
     }
+    List<Playlist> savedPlaylists() {
+        List<Playlist> playlists = new ArrayList<>();
+        try (Cursor cursor = db.rawQuery("SELECT batch_id, MAX(batch_title) FROM jobs WHERE kind='download' AND status='complete' AND content_uri<>'' GROUP BY batch_id HAVING COUNT(*) > 1 ORDER BY MAX(seq) DESC", null)) {
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                List<Entry> tracks = select("batch_id=? AND kind='download' AND status='complete' AND content_uri<>''",
+                        new String[]{id}, "seq ASC", null);
+                if (!tracks.isEmpty()) playlists.add(new Playlist(id, cursor.getString(1), tracks));
+            }
+        }
+        return playlists;
+    }
+
     private List<Entry> select(String where, String[] args, String order, String limit) {
         List<Entry> result = new ArrayList<>();
         try (Cursor c = db.query("jobs", null, where, args, null, null, order, limit)) {

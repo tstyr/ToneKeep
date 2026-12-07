@@ -30,7 +30,7 @@ final class StudioEngine {
             "Opus · 192kbps · 48 kHz", "Ogg / Vorbis · 品質8", "WAV · 32bit float", "WAV · 16bit", "元ファイルをコピー");
     private static final Pattern PEAK = Pattern.compile("Peak level dB:\\s*(-?\\d+(?:\\.\\d+)?)");
 
-    record Source(File file, int rate, int channels, int ms, String codec) { }
+    record Source(File file, int rate, int channels, int ms, String codec, String container) { }
     record Render(File file, Map<EffectChain.Kind, BlockEffects.Meter> meters, double peak) { }
     private record Loudness(double integrated, double truePeak) { }
     private record Pcm(File file, int channels) { }
@@ -82,19 +82,21 @@ final class StudioEngine {
 
     Source probe(File file) throws Exception {
         String result = execute("libffprobe.so", List.of("-v", "error", "-protocol_whitelist", "file,pipe",
-                "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate,channels,duration:format=duration",
+                "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate,channels,duration:format=duration,format_name",
                 "-of", "json", file.getAbsolutePath()), null);
         JSONObject json = new JSONObject(result);
         var streams = json.optJSONArray("streams");
         if (streams == null || streams.length() == 0) throw new IOException("音声トラックが見つかりません。");
         JSONObject stream = streams.getJSONObject(0);
+        JSONObject format = json.optJSONObject("format");
         double seconds = stream.optDouble("duration", 0);
-        if (!(seconds > 0)) seconds = json.getJSONObject("format").optDouble("duration", 0);
+        if (!(seconds > 0) && format != null) seconds = format.optDouble("duration", 0);
         int rate = stream.optInt("sample_rate"), channels = stream.optInt("channels");
         if (!(seconds > 0 && seconds < Integer.MAX_VALUE / 2000d) || rate < 8000 || rate > 384000 || channels < 1 || channels > 32) {
             throw new IOException("音源の長さ・サンプルレート・チャンネル数を確認してください。");
         }
-        return new Source(file, rate, channels, Math.max(1, (int) Math.round(seconds * 1000)), stream.optString("codec_name"));
+        return new Source(file, rate, channels, Math.max(1, (int) Math.round(seconds * 1000)),
+                stream.optString("codec_name"), format == null ? "" : format.optString("format_name"));
     }
 
     File monoPcm(File file, int rate) throws Exception {

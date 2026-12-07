@@ -94,29 +94,33 @@ public class NativeStudioTest {
                 .putExtra("studio_name", "Vocal Lab · Synthetic Take").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity activity = test.startActivitySync(open);
         try {
-            awaitText(activity, "48,000 Hz", 180_000);
-            tap(activity, "ピッチを上げる", true);
-            tap(activity, "ピッチを上げる", true);
-            waitFor(() -> view(activity, v -> v instanceof TextView t && t.getText().toString().contains("0.2 半音")) != null, 20000);
-            tap(activity, "フォルマント 保持", false);
-            waitFor(() -> test.getUiAutomation().getRootInActiveWindow() != null, 20000);
-            clickDialogText("カスタム");
-            tap(activity, "フォルマントを上げる", true);
-            tap(activity, "再生", false);
-            awaitText(activity, "LUFS で音量比較", 120000);
-            tap(activity, "Original", false);
-            awaitText(activity, "一時停止", 20000);
-            tap(activity, "Processed", false);
-            Thread.sleep(250);
-            if (view(activity, v -> v instanceof TextView t && "一時停止".contentEquals(t.getText())) != null) tap(activity, "一時停止", false);
+            awaitText(activity, "48,000 Hz", 300_000);
+            tap(activity, "ピッチの数値を入力", true);
+            clickDialogDescription("ピッチを上げる");
+            clickDialogDescription("ピッチを上げる");
+            clickDialogText("適用");
+            awaitText(activity, "0.2 半音", 20_000);
+            tap(activity, "カスタム", false);
+            tap(activity, "フォルマントの数値を入力", true);
+            clickDialogDescription("フォルマントを上げる");
+            clickDialogText("適用");
+            awaitText(activity, "0.1 半音相当", 20_000);
+            tap(activity, "再生", true);
+            waitFor(() -> view(activity, v -> v instanceof TextView text
+                    && (text.getText().toString().startsWith("試聴を準備しました")
+                        || text.getText().toString().startsWith("ピーク保護"))) != null, 180_000);
+            waitFor(() -> view(activity, v -> "一時停止".equals(v.getContentDescription())) != null, 20_000);
+            tap(activity, "原音", false);
+            tap(activity, "加工後", false);
+            if (view(activity, v -> "一時停止".equals(v.getContentDescription())) != null) tap(activity, "一時停止", true);
             capture("studio-voice");
             tap(activity, "EQ", false);
             capture("studio-eq");
-            tap(activity, "Effects", false);
+            tap(activity, "エフェクト", false);
             capture("studio-effects");
-            tap(activity, "Analysis", false);
             tap(activity, "分析", false);
-            awaitText(activity, "分析完了", 180000);
+            tap(activity, "分析する", false);
+            awaitText(activity, "分析完了", 180_000);
             capture("studio-analysis");
             test.runOnMainSync(() -> activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
             waitFor(() -> app.getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE, 90000);
@@ -156,14 +160,24 @@ public class NativeStudioTest {
     }
 
     private void clickDialogText(String value) throws Exception {
+        clickDialog(value, false);
+    }
+
+    private void clickDialogDescription(String value) throws Exception {
+        clickDialog(value, true);
+    }
+
+    private void clickDialog(String value, boolean description) throws Exception {
         waitFor(() -> {
             var root = test.getUiAutomation().getRootInActiveWindow();
             if (root == null) return false;
             for (var node : root.findAccessibilityNodeInfosByText(value)) {
-                if (node.getText() != null && value.contentEquals(node.getText()) && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true;
+                var label = description ? node.getContentDescription() : node.getText();
+                if (label != null && value.contentEquals(label)
+                        && node.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true;
             }
             return false;
-        }, 20000);
+        }, 20_000);
     }
 
     private View view(Activity activity, Predicate<View> condition) {
