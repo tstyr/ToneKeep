@@ -1,0 +1,88 @@
+name: Attach Studio UI release assets
+
+on:
+  push:
+    branches: [ops/studio-ui-release-8f31bd0]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SNAPSHOT_TAG: studio-ui-8f31bd0
+      SNAPSHOT_SHA: 8f31bd0559550557ca380cc4f7f5f6e6d005db8f
+      APK_RUN: '47737182405'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          path: delivery-input
+          sparse-checkout: delivery
+      - uses: actions/checkout@v5
+        with:
+          ref: 8f31bd0559550557ca380cc4f7f5f6e6d005db8f
+          submodules: recursive
+          persist-credentials: false
+          path: snapshot
+
+      - name: Wait for the checked APK for the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git -C snapshot rev-parse HEAD)" = "$SNAPSHOT_SHA"
+          test "$(gh run view "$APK_RUN" -R "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$SNAPSHOT_SHA"
+          for attempt in $(seq 1 80); do
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN/artifacts" --jq '.artifacts[] | select(.expired == false and (.name | startswith("ToneKeep-apk-"))) | .name')
+            if [[ -n "$artifact" ]]; then exit 0; fi
+            build_status=$(gh run view "$APK_RUN" -R "$GITHUB_REPOSITORY" --json jobs --jq '.jobs[] | select(.name == "build") | .status')
+            if [[ "$build_status" == completed ]]; then
+              echo "The build completed without its verified APK artifact." >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for the verified APK artifact." >&2
+          exit 1
+
+      - name: Download the checked APK
+        uses: actions/download-artifact@v4
+        with:
+          repository: ${{ github.repository }}
+          run-id: '47737182405'
+          github-token: ${{ github.token }}
+          pattern: ToneKeep-apk-*
+          merge-multiple: true
+          path: apk-input
+
+      - name: Package the release files
+        run: |
+          set -euo pipefail
+          (cd apk-input && sha256sum -c SHA256SUMS.txt)
+          source_root="$RUNNER_TEMP/studio-ui-source"
+          mkdir -p "$source_root/ToneKeep" dist
+          git -C snapshot archive HEAD -- . ':(exclude).ci/preview.keystore' | tar -x -C "$source_root/ToneKeep"
+          for dependency in rubberband whisper.cpp; do
+            path="app/src/main/cpp/$dependency"
+            mkdir -p "$source_root/ToneKeep/$path"
+            git -C "snapshot/$path" archive HEAD | tar -x -C "$source_root/ToneKeep/$path"
+          done
+          tar -C "$source_root" -czf dist/ToneKeep-Android-Studio-UI-source.tar.gz ToneKeep
+          cp apk-input/ToneKeep-preview.apk dist/ToneKeep-Android-Studio-UI-debug.apk
+          cp delivery-input/delivery/ToneKeep-Android-UI-screenshots.zip dist/
+          python3 snapshot/scripts/check_studio_apk.py dist/ToneKeep-Android-Studio-UI-debug.apk
+          (cd dist && sha256sum ToneKeep-Android-Studio-UI-debug.apk ToneKeep-Android-Studio-UI-source.tar.gz ToneKeep-Android-UI-screenshots.zip > SHA256SUMS.txt)
+
+      - name: Upload the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "$SNAPSHOT_TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish --jq 'select(.isDraft and .isPrerelease) | .targetCommitish')
+          test "$draft" = "$SNAPSHOT_SHA"
+          gh release upload "$SNAPSHOT_TAG" -R "$GITHUB_REPOSITORY" dist/ToneKeep-Android-Studio-UI-debug.apk dist/ToneKeep-Android-Studio-UI-source.tar.gz dist/ToneKeep-Android-UI-screenshots.zip dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
