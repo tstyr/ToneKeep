@@ -17,5 +17,6 @@ fs::path renderPitch(const fs::path &source, const fs::path &work, const Pitch &
                      std::stop_token stop, std::function<void(double, std::string_view)> progress,
                      double previewStart = -1);
 std::vector<float> waveform(const Track &track, std::stop_token stop = {});
+Json searchLyrics(const Json& query,std::stop_token stop);
 std::string updateDownloader(std::stop_token stop = {});
 } // namespace tk

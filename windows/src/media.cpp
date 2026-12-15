@@ -359,9 +359,13 @@ std::string httpsGet(const std::wstring &url, size_t limit, std::stop_token stop
     if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &parts) || parts.nScheme != INTERNET_SCHEME_HTTPS)
         throw std::runtime_error("更新URLが正しくありません。");
     std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
-    if (host != L"api.github.com" && host != L"github.com")
+    if (host != L"api.github.com" && host != L"github.com" && host != L"lrclib.net")
         throw std::runtime_error("更新配信元が正しくありません。");
-    Internet session{WinHttpOpen(L"ToneKeep/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+    static std::chrono::steady_clock::time_point nextLrc;
+    const bool lyrics=host==L"lrclib.net";
+    if(lyrics && std::chrono::steady_clock::now()<nextLrc)
+        throw std::runtime_error("LRCLIBの待機時間が終わってから再試行してください。");
+    Internet session{WinHttpOpen(L"ToneKeep/0.4 (https://github.com/tstyr/ToneKeep)", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                  WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.h)
         throw std::runtime_error("通信を開始できません。");
@@ -371,7 +375,7 @@ std::string httpsGet(const std::wstring &url, size_t limit, std::stop_token stop
                 std::wstring(parts.lpszExtraInfo, parts.dwExtraInfoLength);
     Internet request{WinHttpOpenRequest(connection.h, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)};
-    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    DWORD policy = host==L"lrclib.net"?WINHTTP_OPTION_REDIRECT_POLICY_NEVER:WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(request.h, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy);
     requireActive(stop);
     if (!WinHttpSendRequest(request.h, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
@@ -379,9 +383,34 @@ std::string httpsGet(const std::wstring &url, size_t limit, std::stop_token stop
         throw std::runtime_error("更新ファイルを取得できません: " + utf8(winError()));
     DWORD status{}, length = sizeof status;
     if (!WinHttpQueryHeaders(request.h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX) ||
-        status != 200)
-        throw std::runtime_error("更新サーバー: HTTP " + std::to_string(status));
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &length, WINHTTP_NO_HEADER_INDEX))
+        throw std::runtime_error("応答のステータスを読み込めません。");
+    if(lyrics) {
+        nextLrc=std::chrono::steady_clock::now()+std::chrono::milliseconds(400);
+        if(status==429 || status==503) {
+            wchar_t retry[128]{};
+            DWORD size=sizeof retry;
+            int64_t seconds=60;
+            if(WinHttpQueryHeaders(request.h,WINHTTP_QUERY_CUSTOM,L"Retry-After",retry,&size,WINHTTP_NO_HEADER_INDEX)) {
+                wchar_t* end=nullptr;
+                auto secondsHeader=std::wcstoll(retry,&end,10);
+                if(end!=retry&&!*end && secondsHeader>=0)seconds=std::clamp(secondsHeader,1LL,86400LL);
+                else {
+                    SYSTEMTIME target{},now{};
+                    FILETIME expiry{},current{};
+                    GetSystemTime(&now);
+                    if(WinHttpTimeToSystemTime(retry,&target) && SystemTimeToFileTime(&target,&expiry) &&
+                       SystemTimeToFileTime(&now,&current)){
+                        auto ticks=[](FILETIME value){return ((int64_t)value.dwHighDateTime<<32) | value.dwLowDateTime;};
+                        seconds=std::clamp((ticks(expiry)-ticks(current)+9999999)/10000000,1LL,86400LL);
+                    }
+                }
+            }
+            nextLrc=std::chrono::steady_clock::now()+std::chrono::seconds(seconds)+std::chrono::milliseconds(400);
+            throw std::runtime_error("LRCLIB: HTTP "+std::to_string(status)+" · "+std::to_string(seconds)+"秒以上待ってください。");
+        }
+    }
+    if(status!=200)throw std::runtime_error(std::string(lyrics?"LRCLIB: HTTP ":"更新サーバー: HTTP ")+std::to_string(status));
     std::string data;
     char buffer[65536];
     for (;;) {
@@ -398,6 +427,41 @@ std::string httpsGet(const std::wstring &url, size_t limit, std::stop_token stop
     return data;
 }
 } // namespace
+Json searchLyrics(const Json& query,std::stop_token stop) {
+    auto encode=[](std::string_view value) {
+        std::wstring encoded;
+        constexpr wchar_t hex[]=L"0123456789ABCDEF";
+        for(unsigned char c:value) {
+            if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'){
+                encoded+=c;
+            } else {encoded+=L'%';encoded+=hex[c>>4];encoded+=hex[c&15];}
+        }
+        return encoded;
+    };
+    std::wstring address=L"https://lrclib.net/api/search?";
+    for(auto key:{"track_name","artist_name","album_name"}) {
+        auto field=query.value(key,std::string{});
+        if(field.size()>512)throw std::runtime_error("検索条件が長すぎます。");
+        if(!field.empty())address+=wide(key)+L"="+encode(field)+L"&";
+    }
+    auto raw=Json::parse(httpsGet(address,1024*1024,stop));
+    if(!raw.is_array())throw std::runtime_error("LRCLIBの応答を読み込めません。");
+    Json result=Json::array();
+    auto duration=query.value("duration",0.);
+    for(auto& entry:raw) {
+        if(!entry.is_object()||entry.value("instrumental",false))continue;
+        auto plain=text(entry,"plainLyrics"),synced=text(entry,"syncedLyrics");
+        if((plain.empty()&&synced.empty()) || plain.size()+synced.size()>128*1024)continue;
+        result.push_back({{"id",entry.value("id",int64_t{})},{"title",text(entry,"trackName")},
+            {"artist",text(entry,"artistName")},{"album",text(entry,"albumName")},{"duration",number(entry,"duration")},
+            {"plain",plain},{"synced",synced}});
+        if(result.size()>=25)break;
+    }
+    std::stable_sort(result.begin(),result.end(),[&](const Json& a,const Json& b){
+        return std::abs(number(a,"duration")-duration)<std::abs(number(b,"duration")-duration);
+    });
+    return result;
+}
 std::string updateDownloader(std::stop_token stop) {
     auto release = Json::parse(
         httpsGet(L"https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest", 2 * 1024 * 1024, stop));

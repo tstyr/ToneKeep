@@ -87,7 +87,7 @@ public final class DownloadService extends Service {
         if (!store.active() && scheduled.isEmpty()) { stopSelf(startId); return START_NOT_STICKY; }
         startForeground(NOTIFICATION, notification("音源処理の準備中", 0, firstProcessing()), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         for (DownloadStore.Entry entry : store.queued()) {
-            if (scheduled.add(entry.id())) (entry.pitchJob() ? pitchQueue : queue).submit(() -> runDownload(entry));
+            if (scheduled.add(entry.id())) (entry.pitchJob() || entry.rangeJob() ? pitchQueue : queue).submit(() -> runDownload(entry));
         }
         return START_NOT_STICKY;
     }
@@ -98,7 +98,7 @@ public final class DownloadService extends Service {
             recovered.await();
             if (!store.update(entry.id(), "running", entry.pitchJob() ? "音声ファイルを準備しています…" : "音源を取得しています…", 0, null, null)) return;
             if (entry.wifiOnly() && !onWifi(this)) throw new IOException("Wi-Fiに接続してから再試行してください。");
-            if (!entry.pitchJob()) YtDlpEngine.init(this);
+            if (!entry.pitchJob() && !entry.rangeJob()) YtDlpEngine.init(this);
             requireActive(entry.id());
             long[] lastUpdate = {0};
             YtDlpEngine.Progress callback = (percent, line) -> {
@@ -106,10 +106,25 @@ public final class DownloadService extends Service {
                 if (now - lastUpdate[0] < 800) return;
                 lastUpdate[0] = now;
                 int p = Math.max(0, Math.min(99, (int) percent));
-                store.update(entry.id(), "running", entry.pitchJob() ? line : (p >= 99 ? "音声を抽出しています…" : "音源を取得しています…"), p, null, null);
+                store.update(entry.id(), "running", entry.pitchJob() || entry.rangeJob() ? line : (p >= 99 ? "音声を抽出しています…" : "音源を取得しています…"), p, null, null);
                 if (android.os.Build.VERSION.SDK_INT < 33 || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
                     getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(entry.title(), p, entry.id()));
             };
+            if(entry.rangeJob()) {
+                var data=SongRange.analyze(this,entry,directory,()->{
+                    var current=store.find(entry.id());
+                    return current!=null&&current.active();
+                },(percent,message)->callback.update(percent,message));
+                var database=store.database();
+                database.beginTransaction();
+                try {
+                    requireActive(entry.id());
+                    new SongRange.Store(database).save(entry.url(),data,false);
+                    store.update(entry.id(),"complete","音域情報を保存しました",100,null,null);
+                    database.setTransactionSuccessful();
+                } finally {database.endTransaction();}
+                return;
+            }
             File audio = entry.pitchJob() ? PitchEngine.render(this, entry, directory, () -> {
                 DownloadStore.Entry current = store.find(entry.id()); return current != null && current.active();
             }, (percent, message) -> callback.update(percent, message))
@@ -117,6 +132,13 @@ public final class DownloadService extends Service {
             requireActive(entry.id());
             store.update(entry.id(), "publishing", "ダウンロードフォルダーに保存しています…", 99, null, null);
             publish(entry, audio);
+            if(entry.pitchJob()){
+                var child=store.find(entry.id());
+                if(child!=null && child.status().equals("complete")){
+                    var parent=store.all().stream().filter(e->e.status().equals("complete")&&e.contentUri().equals(entry.url())).findFirst().orElse(null);
+                    new SongRange.Store(this).link(parent,child);
+                }
+            }
             MetadataEnricher.afterDownload(this,entry,directory);
         } catch (Exception e) {
             store.update(entry.id(), "failed", error(e), 0, null, null);

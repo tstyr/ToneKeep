@@ -240,11 +240,63 @@ public:
             return result;
         }
         if(action=="track")return trackJson(requireTrack(args.at("id").get<int64_t>()),true);
+        if(action=="range")return store.range(requireTrack(args.at("id").get<int64_t>()).id);
+        if(action=="rangeSave")return store.saveRange(requireTrack(args.at("id").get<int64_t>()).id,args.at("range"));
+        if(action=="rangeImport"){
+            store.importRanges(Json::parse(readFile(wide(args.at("path").get<std::string>()),1024*1024)));
+            return true;
+        }
+        if(action=="rangeEnqueue"){
+            bool lookup=args.value("lookup",false),force=args.value("force",false),isolated=args.value("isolated",false);
+            auto ids=args.value("ids",std::vector<int64_t>{});
+            if(ids.empty())for(auto& track:store.tracks())ids.push_back(track.id);
+            std::set<int64_t> seen;
+            int count=0;
+            for(auto id:ids) {
+                auto [original,shift]=store.rangeOrigin(id);
+                if(!seen.insert(original).second || (!force&&!store.range(original).is_null()))continue;
+                auto track=requireTrack(original);
+                store.enqueue("range",track.path,track.title,{{"track",original},{"lookup",lookup},{"force",force},{"isolated",isolated}});
+                ++count;
+            }
+            ++jobsRevision;jobs.wake();
+            return count;
+        }
+        if(action=="lyricDocument")return store.trackLyrics(requireTrack(args.at("id").get<int64_t>()));
+        if(action=="lyricSave"){
+            store.saveLyrics(requireTrack(args.at("id").get<int64_t>()).id,args.at("document"));
+            return true;
+        }
+        if(action=="lyricsEnqueue"){
+            auto track=requireTrack(args.at("id").get<int64_t>());
+            auto query=args.at("query");
+            query["duration"]=track.duration;
+            if(query.value("track_name",std::string{}).empty())throw std::runtime_error("曲名を入力してください。");
+            auto id=store.enqueue("lyrics-search",track.path,track.title,query);
+            ++jobsRevision;jobs.wake();
+            return id;
+        }
+        if(action=="lyricsResults"){
+            auto file=root/L"lyrics-search"/(std::to_wstring(args.at("job").get<int64_t>())+L".json");
+            if(!fs::is_regular_file(file))return Json::array();
+            auto results=Json::parse(readFile(file,2*1024*1024));
+            std::error_code ec;
+            fs::remove(file,ec);
+            return results;
+        }
         if(action=="lyrics"){
-            auto track=requireTrack(args.at("id").get<int64_t>());Json lines=Json::array();
-            for(auto& line:parseLrc(track.lyrics))lines.push_back({{"seconds",line.seconds},{"text",line.text}});
+            auto track=requireTrack(args.at("id").get<int64_t>());
+            auto doc=store.trackLyrics(track);
+            auto timed=doc.value("synced",std::string{});
+            auto plain=doc.value("plain",std::string{});
+            auto parsed=parseLrc(timed);
+            Json lines=Json::array();
+            bool plainMode=args.value("plain",false);
+            const auto offset=doc.value("offsetMs",0)/1000.0;
+            if(!parsed.empty() && (!plainMode || plain.empty()))
+                for(auto& line:parsed)lines.push_back({{"seconds",plainMode?-1.:std::max(0.,line.seconds+offset)},{"text",line.text}});
             if(lines.empty()){
-                std::istringstream stream(track.lyrics);std::string line;
+                std::istringstream stream(plain.empty()?timed:plain);std::string line;
                 while(std::getline(stream,line))if(!line.empty())lines.push_back({{"seconds",-1},{"text",line}});
             }
             return lines;
@@ -260,10 +312,14 @@ public:
             for(auto& j:store.jobs())result.push_back({{"id",j.id},{"kind",j.kind},{"input",j.input},{"title",j.title},{"state",j.state},{"progress",j.progress},{"message",j.message},{"output",j.output}});
             return result;
         }
+        if(action=="settingValue"){
+            auto key=args.at("key").get<std::string>();
+            if(key=="my-range"||key=="show-range"||key=="lyric-font")return store.setting(key);
+        }
         if(action=="settings")return {{"theme",store.setting("theme","system")},{"destination",store.setting("destination",utf8((root/"Music").wstring()))},{"root",utf8(root.wstring())},{"screen",store.setting("winui-screen","Home")},{"format",store.setting("format","0")}};
         if(action=="setting"){
             auto key=args.at("key").get<std::string>();
-            if(key=="theme"||key=="destination"||key=="winui-screen"||key=="format")store.setSetting(key,args.at("value").get<std::string>());
+            if(key=="theme"||key=="destination"||key=="winui-screen"||key=="format"||key=="my-range"||key=="show-range"||key=="lyric-font")store.setSetting(key,args.at("value").get<std::string>());
         } else if(action=="play"){
             auto id=args.at("id").get<int64_t>();
             if(args.contains("queue"))queue=args["queue"].get<std::vector<int64_t>>();

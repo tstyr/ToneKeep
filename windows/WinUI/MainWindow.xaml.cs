@@ -83,6 +83,9 @@ public sealed partial class MainWindow : Window
         }
         engine = new NativeEngine(hwnd);
         settings = engine.Get<Settings>("settings");
+        showRanges=engine.Get<string>("settingValue",new{key="show-range"})=="1";
+        if(double.TryParse(engine.Get<string>("settingValue",new{key="lyric-font"}),System.Globalization.CultureInfo.InvariantCulture,out var savedFont))
+            lyricFont=Math.Clamp(savedFont,14,44);
         ApplyTheme(settings.Theme);
         BuildPlaylistNav();
         ready = true;
@@ -112,6 +115,7 @@ public sealed partial class MainWindow : Window
         var paths = Environment.GetCommandLineArgs().Skip(1).Where(p => File.Exists(p) || Directory.Exists(p)).ToArray();
         if (paths.Length > 0) Import(paths);
         Tick();
+        AddShortcut(VirtualKey.Escape,VirtualKeyModifiers.None,()=>{if(fullLyrics){CloseLyricsFull();Render(false);}});
         AddShortcut(VirtualKey.Space, VirtualKeyModifiers.Control, () => Command("toggle"));
         AddShortcut(VirtualKey.M, VirtualKeyModifiers.Control, () => MiniClicked(this,new RoutedEventArgs()));
         AddShortcut(VirtualKey.Left, VirtualKeyModifiers.Control, () => Command("next",new{direction=-1}));
@@ -429,6 +433,7 @@ public sealed partial class MainWindow : Window
         if(!ready)return;
         if(destination!=page)
         {
+            CloseLyricsFull();
             Notice.IsOpen=false;
             if(page=="Pitch"){ CancelPitch(); if(playback?.Studio==true)Command("studioEnd"); }
             if(page=="Search")CancelSearch();
@@ -534,6 +539,7 @@ public sealed partial class MainWindow : Window
         UpdateWave();
         if(jobsRevision!=state.JobsRevision) {
             jobsRevision=state.JobsRevision;
+            if(page=="Pitch"&&comparedTrack!=null){comparedRange=ReadRange(comparedTrack);PaintRange();}
             UpdateJobRows();
         }
     }
@@ -561,17 +567,10 @@ public sealed partial class MainWindow : Window
     void NowClicked(object sender,RoutedEventArgs e)=>Navigate(page=="Now"?"Home":"Now");
     void LyricsClicked(object sender,RoutedEventArgs e)
     {
-        if(playback?.Track is not {Id:>0} track)return;
-        GuardAsync(async () =>
-        {
-            if(engine.Get<Lyric[]>("lyrics",new{id=track.Id}).Length==0)
-            {
-                if(!await PickLyrics(track) || playback?.Track?.Id!=track.Id)return;
-                showLyric=true;
-            }
-            else showLyric=page!="Now" || !showLyric;
-            Navigate("Now");
-        });
+        if(playback?.Track is not {Id:>0})return;
+        if(fullLyrics)CloseLyricsFull();
+        showLyric=true;
+        Navigate("Now");
     }
     void VolumeMenuClicked(object sender,RoutedEventArgs e)
     {
@@ -583,6 +582,7 @@ public sealed partial class MainWindow : Window
     }
     void MiniClicked(object sender,RoutedEventArgs e)
     {
+        CloseLyricsFull();
         if(!mini)
         {
             fullSize=AppWindow.Size;

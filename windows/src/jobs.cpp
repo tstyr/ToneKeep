@@ -1,5 +1,7 @@
 #include "jobs.hpp"
+#include "../../shared/range.hpp"
 #include <set>
+#include <fstream>
 namespace tk {
 Jobs::Jobs(Store &store, std::function<void()> changed) : store_(store), changed_(std::move(changed)) {
     store_.recover();
@@ -149,6 +151,72 @@ void Jobs::execute(const Job &j, std::stop_token stop) {
                           (failed ? "・読み込み不可 " + std::to_string(failed) + "曲" : ""));
         return;
     }
+    if(j.kind=="lyrics-search"){
+        auto results=searchLyrics(j.options,stop);
+        if(!store_.active(j))return;
+        auto cache=dataDir()/L"lyrics-search";
+        fs::create_directories(cache);
+        for(const auto& previous:fs::directory_iterator(cache)) {
+            std::error_code ec;
+            auto date=previous.last_write_time(ec);
+            if(!ec && previous.path().extension()==L".json" && fs::file_time_type::clock::now()-date>std::chrono::hours(24))
+                fs::remove(previous.path(),ec);
+        }
+        atomicWrite(cache/(std::to_wstring(j.id)+L".json"),results.dump());
+        store_.finish(j,"complete",results.empty()?"候補がありません":std::to_string(results.size())+" 件の候補");
+        return;
+    }
+    if (j.kind == "range") {
+        auto track=store_.track(j.options.at("track").get<int64_t>());
+        if(!track || track->path!=j.input)throw std::runtime_error("解析する音源が見つかりません。");
+        auto source=fs::path(wide(j.input));
+        auto sameFile=[&] {return fs::file_size(source)==(uintmax_t)track->bytes &&
+            fs::last_write_time(source).time_since_epoch().count()==track->modified;};
+        if(!sameFile())throw std::runtime_error("音源が変更されました。登録し直してください。");
+        auto active=[&]{return !stop.stop_requested() && store_.active(j);};
+        store_.progress(j,-1,"キャッシュを確認中");changed_();
+        auto hash=sha256(source);
+        auto cached=store_.rangeByHash(hash);
+        bool isolated=j.options.value("isolated",false);
+        if(!j.options.value("force",false) && !cached.is_null() &&
+           (isolated || cached.value("source","")!="local-vocal")) {
+            if(store_.saveRange(track->id,cached,&j,&*track))store_.finish(j,"complete","キャッシュを使用");
+            return;
+        }
+        if(!j.options.value("force",false)) {
+            auto shared=store_.sharedRange(hash);
+            if(!shared.is_null()){
+                if(store_.saveRange(track->id,shared,&j,&*track))store_.finish(j,"complete","共通音域データを使用");
+                return;
+            }
+        }
+        if(j.options.value("lookup",false))throw std::runtime_error("一致する音域データがありません。音源解析か手動入力を選んでください。");
+        if(!active())return;
+        if(track->duration>1800)throw std::runtime_error("30分以下の音源を選んでください。");
+        auto work=dataDir()/L"range-work";
+        fs::create_directories(work);
+        auto pcm=work/(wide(j.token)+L".pcm");
+        struct RemoveFile { fs::path path; ~RemoveFile(){std::error_code ec;fs::remove(path,ec);} } cleanup{pcm};
+        store_.progress(j,-1,"音声を読み込み中");changed_();
+        auto result=runProcess(tool(L"ffmpeg.exe"),{L"-nostdin",L"-v",L"error",L"-protocol_whitelist",L"file,pipe",
+            L"-threads",L"1",L"-i",source.wstring(),L"-map",L"0:a:0",L"-vn",L"-t",L"1801",L"-ar",L"8000",L"-ac",L"2",
+            L"-f",L"s16le",pcm.wstring()},stop,std::chrono::minutes(5));
+        if(result.code || !fs::is_regular_file(pcm) || fs::file_size(pcm)>1800ULL*32000)
+            throw std::runtime_error("解析用の音声を準備できません。");
+        std::ifstream input(pcm,std::ios::binary);
+        double frames=fs::file_size(pcm)/800.0;
+        auto range=tonekeep::detectRange(input,isolated,[&](int frame){
+            if((frame-1)%80==0){store_.progress(j,std::min(.99,frame/frames),"安定した音程を集計中");changed_();}
+            return active();
+        });
+        Json data={{"schema",1},{"low",range.low},{"high",range.high},{"mainLow",range.mainLow},
+            {"mainHigh",range.mainHigh},{"source",isolated?"local-vocal":"local-mix"},{"confidence",range.confidence},
+            {"algorithm",tonekeep::rangeAlgorithm},{"audioHash",hash},{"histogramMs",range.milliseconds},
+            {"analyzedAt",std::time(nullptr)}};
+        if(!sameFile())throw std::runtime_error("解析中に音源が変更されました。");
+        if(store_.saveRange(track->id,data,&j,&*track))store_.finish(j,"complete","音域の推定を保存しました");
+        return;
+    }
     auto outputDir = fs::path(wide(j.options.value(
         "destination", store_.setting("destination", utf8((dataDir() / L"Music").wstring())))));
     fs::create_directories(outputDir);
@@ -279,7 +347,9 @@ void Jobs::execute(const Job &j, std::stop_token stop) {
         }
     }
     // Once committed, cancellation cannot remove the user's completed file.
-    store_.upsert(info);
+    auto child=store_.upsert(info);
+    if(j.kind=="pitch")
+        if(auto parent=store_.trackByPath(wide(j.input)))store_.linkPitch(*parent,info,child,j.options.value("semitones",0));
 }
 void Jobs::watch(std::stop_token stop) {
     std::vector<fs::path> paths;

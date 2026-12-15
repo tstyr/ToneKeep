@@ -3,9 +3,9 @@ on:
   push:
     branches: [main, feature/windows-native]
     tags: ['windows-v*']
-    paths: ['windows/**', '.github/workflows/windows.yml', 'LICENSE']
+    paths: ['windows/**', 'shared/**', 'scripts/range_fixture.py', '.github/workflows/windows.yml', 'LICENSE']
   pull_request:
-    paths: ['windows/**', '.github/workflows/windows.yml', 'LICENSE']
+    paths: ['windows/**', 'shared/**', 'scripts/range_fixture.py', '.github/workflows/windows.yml', 'LICENSE']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
         run: |
           python windows/scripts/verify_audio.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python windows/scripts/verify_bridge.py
+          python windows/scripts/verify_bridge.py --range
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Install packaging tool
         shell: pwsh

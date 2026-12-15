@@ -61,14 +61,14 @@ public sealed partial class MainWindow
             return PageGrid(Heading("キー変更スタジオ"),pitchBusy?new ProgressRing{IsActive=true,Width=34,Height=34,VerticalAlignment=VerticalAlignment.Center}:
                 Empty("\uE9D9","キーを変える音源を選択","曲をドラッグ＆ドロップして開けます。",ButtonFor("音源を選ぶ",()=>GuardAsync(ChoosePitch),primary:true)));
 
-        var root=Stack(12);
+        var root=Stack(8);
         var identity=Columns(Auto,Star);SetColumn(identity,Cover(data.Track.Art,52),0);
         var copy=Stack(2);copy.VerticalAlignment=VerticalAlignment.Center;
         var name=Text(data.Track.Title,17,true);name.TextTrimming=TextTrimming.CharacterEllipsis;copy.Children.Add(name);
         copy.Children.Add(Quiet(string.Join("  ·  ",new[]{data.Track.Artist,AudioFormat(data.Track)}.Where(s=>s.Length>0))));
         SetColumn(identity,copy,1);root.Children.Add(identity);
 
-        var canvas=new Canvas{Height=128,Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent)};
+        var canvas=new Canvas{Height=108,Background=new SolidColorBrush(Microsoft.UI.Colors.Transparent)};
         waveform=canvas; AutomationProperties.SetName(canvas,"音声波形");
         canvas.SizeChanged+=(_,_)=>Guard(DrawWave);
         canvas.PointerPressed+=(_,e)=>
@@ -98,7 +98,7 @@ public sealed partial class MainWindow
         zoomTools.Children.Add(IconOnly("\uE8A3","拡大",()=>ZoomWave(2)));
         SetColumn(zoomBar,zoomTools,1);root.Children.Add(zoomBar);
 
-        var tuning=Stack(5);
+        var tuning=Inline(20);
         tuning.HorizontalAlignment=HorizontalAlignment.Center;
         var dial=Inline(15);
         dial.HorizontalAlignment=HorizontalAlignment.Center;
@@ -119,13 +119,14 @@ public sealed partial class MainWindow
         dial.Children.Add(plus);
         tuning.Children.Add(dial);
         var audition=Inline(8);
-        audition.HorizontalAlignment=HorizontalAlignment.Center;
+        audition.VerticalAlignment=VerticalAlignment.Center;
         audition.Children.Add(ButtonFor("原キーに戻す",()=>SetKey(0),"\uE7A7"));
         audition.Children.Add(ButtonFor("試聴",()=>GuardAsync(PreviewPitch),primary:true));
         compare=ButtonFor(processed?"原音 A":"加工音 B",()=>GuardAsync(ToggleCompare));
         audition.Children.Add(compare);
         tuning.Children.Add(audition);
         root.Children.Add(tuning);
+
 
         var output=Columns(Star,Auto);
         output.Margin=new Thickness(0,2,0,0);
@@ -139,15 +140,22 @@ public sealed partial class MainWindow
         operations.Children.Add(combo);
         operations.Children.Add(ButtonFor("書き出し",ExportPitch,primary:true));
         SetColumn(output,operations,1);
-        root.Children.Add(new Border{Child=output,BorderThickness=new Thickness(0,1,0,0),
-            Padding=new Thickness(0,10,0,0),BorderBrush=Brush("Line")});
-        return PageGrid(header,Scroller(root));
+        var layout=Rows(Star,Auto);
+        layout.RowSpacing=6;
+        SetRow(layout,Scroller(root),0);
+        var tools=Stack(6);
+        tools.Children.Add(PitchRangePanel(data.Track));
+        tools.Children.Add(output);
+        SetRow(layout,new Border{Child=tools,BorderThickness=new Thickness(0,1,0,0),
+            Padding=new Thickness(0,7,0,0),BorderBrush=Brush("Line")},1);
+        return PageGrid(header,layout);
     }
     string KeyLabel()=>semitones>0?$"+{semitones}":semitones.ToString();
     void SetKey(int value)
     {
         semitones=Math.Clamp(value,-12,12);
         if(keyText!=null)keyText.Text=KeyLabel();
+        PaintRange();
         InvalidatePreview();
     }
     void InvalidatePreview()

@@ -71,7 +71,7 @@ public class DownloadStoreTest {
     @Test public void versionThreeMigrationPreservesTheCachedLyricsDocument() throws Exception {
         DownloadStore downloads=new DownloadStore(context);LyricsStore lyrics=new LyricsStore(context);lyrics.saveExternal("audio-id","content://saved/1",LyricsTest.sample());olderTaskSchema(downloads.database());downloads.database().execSQL("DROP TABLE track_metadata");downloads.database().setVersion(3);
         Field field=DownloadStore.class.getDeclaredField("instance");field.setAccessible(true);((SQLiteOpenHelper)field.get(null)).close();field.set(null,null);
-        DownloadStore upgraded=new DownloadStore(context);assertEquals(6,upgraded.database().getVersion());assertEquals(LyricsTest.sample(),new LyricsStore(context).load("audio-id","content://saved/1"));assertNull(new TrackMetadata.Store(context).find("audio-id","content://saved/1"));
+        DownloadStore upgraded=new DownloadStore(context);assertEquals(7,upgraded.database().getVersion());assertEquals(LyricsTest.sample(),new LyricsStore(context).load("audio-id","content://saved/1"));assertNull(new TrackMetadata.Store(context).find("audio-id","content://saved/1"));
     }
     @Test public void versionTwoMigrationPreservesSavedAndPitchHistory() throws Exception {
         DownloadStore store = new DownloadStore(context); DownloadStore.Entry original = store.enqueue(track(1),"","best");
@@ -81,7 +81,28 @@ public class DownloadStoreTest {
         Field field = DownloadStore.class.getDeclaredField("instance"); field.setAccessible(true); ((SQLiteOpenHelper)field.get(null)).close(); field.set(null,null);
         DownloadStore upgraded = new DownloadStore(context);
         assertEquals("content://saved/1",upgraded.find(original.id()).contentUri()); assertTrue(upgraded.find(pitch.id()).pitchJob());
-        assertEquals(6,upgraded.database().getVersion()); assertNotNull(new LyricsStore(context).enqueue(original.id(),"content://saved/1","small",true,"lyrics"));
+        assertEquals(7,upgraded.database().getVersion()); assertNotNull(new LyricsStore(context).enqueue(original.id(),"content://saved/1","small",true,"lyrics"));
+    }
+    @Test public void versionSixAddsRangeTablesWithoutRewritingSavedEntries() throws Exception {
+        DownloadStore before=new DownloadStore(context);
+        var original=before.enqueue(track(1),"","best");
+        before.update(original.id(),"complete","saved",100,"content://saved/1","song.wav");
+        var database=before.database();
+        database.execSQL("DROP TABLE song_range");
+        database.execSQL("DROP TABLE pitch_lineage");
+        database.execSQL("DROP TABLE range_catalog");
+        database.setVersion(6);
+        Field field=DownloadStore.class.getDeclaredField("instance");
+        field.setAccessible(true);
+        ((SQLiteOpenHelper)field.get(null)).close();
+        field.set(null,null);
+        var after=new DownloadStore(context);
+        assertEquals(7,after.database().getVersion());
+        assertEquals("content://saved/1",after.find(original.id()).contentUri());
+        var range=new SongRange.Store(context);
+        assertNull(range.get("content://saved/1"));
+        range.save("content://saved/1",new JSONObject().put("schema",1).put("low",57).put("high",75).put("source","manual"),false);
+        assertEquals(57,range.get("content://saved/1").pitch("low"));
     }
     private void olderTaskSchema(android.database.sqlite.SQLiteDatabase db){
         db.execSQL("CREATE TABLE old_tasks(id TEXT PRIMARY KEY,audio_id TEXT NOT NULL,source_uri TEXT NOT NULL,model TEXT NOT NULL,japanese INTEGER NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,message TEXT NOT NULL,progress INTEGER NOT NULL,UNIQUE(audio_id,source_uri))");db.execSQL("INSERT INTO old_tasks SELECT id,audio_id,source_uri,model,japanese,kind,status,message,progress FROM lyrics_tasks");db.execSQL("DROP TABLE lyrics_tasks");db.execSQL("ALTER TABLE old_tasks RENAME TO lyrics_tasks");db.execSQL("DROP TABLE lyrics_recognition_cache");
@@ -107,7 +128,7 @@ public class DownloadStoreTest {
         DownloadStore downloads=new DownloadStore(context);LyricsStore lyrics=new LyricsStore(context);lyrics.saveExternal("a","content://a",LyricsTest.sample());var task=lyrics.enqueueAlignment("a","content://a","small",LyricsTest.sample());lyrics.cacheRecognition(task,LyricsTest.sample());var db=downloads.database();
         db.execSQL("CREATE TABLE v5_tasks(id TEXT PRIMARY KEY,audio_id TEXT NOT NULL,source_uri TEXT NOT NULL,model TEXT NOT NULL,japanese INTEGER NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,message TEXT NOT NULL,progress INTEGER NOT NULL,input_document TEXT NOT NULL DEFAULT '',UNIQUE(audio_id,source_uri))");db.execSQL("INSERT INTO v5_tasks SELECT id,audio_id,source_uri,model,japanese,kind,status,message,progress,input_document FROM lyrics_tasks");db.execSQL("DROP TABLE lyrics_tasks");db.execSQL("ALTER TABLE v5_tasks RENAME TO lyrics_tasks");db.setVersion(5);
         Field field=DownloadStore.class.getDeclaredField("instance");field.setAccessible(true);((SQLiteOpenHelper)field.get(null)).close();field.set(null,null);DownloadStore upgraded=new DownloadStore(context);LyricsStore migrated=new LyricsStore(context);
-        assertEquals(6,upgraded.database().getVersion());assertEquals("queued",migrated.find(task.id()).status());assertEquals(LyricsTest.sample(),migrated.input(task.id()));assertEquals(LyricsTest.sample(),migrated.load("a","content://a"));assertEquals(LyricsTest.sample(),migrated.recognition("a","content://a","small","sha256"));migrated.pulse();assertEquals(0,migrated.recoverStalled());
+        assertEquals(7,upgraded.database().getVersion());assertEquals("queued",migrated.find(task.id()).status());assertEquals(LyricsTest.sample(),migrated.input(task.id()));assertEquals(LyricsTest.sample(),migrated.load("a","content://a"));assertEquals(LyricsTest.sample(),migrated.recognition("a","content://a","small","sha256"));migrated.pulse();assertEquals(0,migrated.recoverStalled());
     }
     @Test public void versionFourMigrationKeepsMetadataAndSnapshotsTheReferenceForAi() throws Exception {
         DownloadStore downloads=new DownloadStore(context);LyricsStore store=new LyricsStore(context);store.saveExternal("a","content://a",LyricsTest.sample());new TrackMetadata.Store(context).save(new TrackMetadata("a","content://a","自作曲","作者","アルバム",4000,"source","","","","saved"));olderTaskSchema(downloads.database());downloads.database().setVersion(4);

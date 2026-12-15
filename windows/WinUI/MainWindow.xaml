@@ -5,8 +5,8 @@
         <Grid.Resources>
             <DataTemplate x:Key="MusicTemplate"><local:MusicRow/></DataTemplate>
             <DataTemplate x:Key="LyricTemplate">
-                <TextBlock Text="{Binding Text}" Opacity="{Binding Opacity}" FontSize="23" FontWeight="SemiBold"
-                           TextWrapping="Wrap" LineHeight="36" Margin="0,4,6,8"/>
+                <TextBlock Text="{Binding Text}" Opacity="{Binding Opacity}" FontSize="{Binding FontSize}" FontWeight="SemiBold"
+                           TextWrapping="Wrap" Margin="0,4,6,8"/>
             </DataTemplate>
             <DataTemplate x:Key="GroupTemplate"><local:GroupTile/></DataTemplate>
             <ItemsPanelTemplate x:Key="AlbumPanel"><ItemsWrapGrid Orientation="Horizontal" ItemWidth="174" ItemHeight="225"/></ItemsPanelTemplate>

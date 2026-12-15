@@ -25,6 +25,15 @@ class Store {
     std::optional<Track> trackByPath(const fs::path &path);
     std::vector<Track> tracks(LibraryView view = LibraryView::Songs, std::string_view query = {},
                               int sort = 0, int64_t playlist = 0);
+    Json range(int64_t id);
+    Json rangeByHash(std::string_view hash);
+    Json sharedRange(std::string_view hash);
+    void importRanges(const Json& data);
+    bool saveRange(int64_t id, const Json& document, const Job* job = nullptr, const Track* source = nullptr);
+    void linkPitch(const Track& parent, const Track& derived, int64_t child, int semitones);
+    std::pair<int64_t,int> rangeOrigin(int64_t id);
+    Json trackLyrics(const Track& track);
+    void saveLyrics(int64_t id,const Json& lyrics);
     void favorite(int64_t id, bool value);
     void played(int64_t id);
     void remove(int64_t id);

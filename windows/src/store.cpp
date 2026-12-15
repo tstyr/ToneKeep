@@ -114,7 +114,7 @@ Store::Store(const fs::path &path) {
         Statement version(db_, "PRAGMA user_version");
         version.row();
         auto v = version.integer(0);
-        if (v > 2)
+        if (v > 3)
             throw std::runtime_error("このライブラリには新しいToneKeepが必要です。");
         if (v == 0) {
             exec(R"SQL(BEGIN IMMEDIATE;
@@ -132,6 +132,14 @@ PRAGMA user_version=1; COMMIT;)SQL");
         if (v < 2)
             exec("BEGIN IMMEDIATE; ALTER TABLE jobs ADD COLUMN publication_sha256 TEXT NOT NULL DEFAULT ''; "
                  "PRAGMA user_version=2; COMMIT;");
+        if (v < 3)
+            exec(R"SQL(BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS song_range(track INTEGER PRIMARY KEY, modified INTEGER NOT NULL, bytes INTEGER NOT NULL, audio_hash TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS song_range_hash ON song_range(audio_hash);
+CREATE TABLE IF NOT EXISTS range_catalog(audio_hash TEXT PRIMARY KEY,data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pitch_lineage(child INTEGER PRIMARY KEY, child_modified INTEGER NOT NULL, child_bytes INTEGER NOT NULL, parent INTEGER NOT NULL, parent_modified INTEGER NOT NULL, parent_bytes INTEGER NOT NULL, semitones INTEGER NOT NULL, lyrics_compatible INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS track_lyrics(track INTEGER PRIMARY KEY, modified INTEGER NOT NULL, bytes INTEGER NOT NULL, data TEXT NOT NULL);
+PRAGMA user_version=3; COMMIT;)SQL");
     } catch (...) {
         sqlite3_close(db_);
         db_ = nullptr;
@@ -230,6 +238,130 @@ std::vector<Track> Store::tracks(LibraryView view, std::string_view query, int s
     while (s.row())
         result.push_back(getTrack(s));
     return result;
+}
+std::pair<int64_t,int> Store::rangeOrigin(int64_t id) {
+    std::lock_guard lock(mutex_);
+    int shift=0;
+    for(int depth=0;depth<64;++depth) {
+        Statement row(db_, "SELECT p.parent,p.semitones FROM pitch_lineage p "
+                           "JOIN tracks c ON c.id=p.child AND c.modified=p.child_modified AND c.bytes=p.child_bytes "
+                           "JOIN tracks s ON s.id=p.parent AND s.modified=p.parent_modified AND s.bytes=p.parent_bytes WHERE p.child=?");
+        row.bind(1,id);
+        if(!row.row())return {id,shift};
+        shift+=static_cast<int>(row.integer(1));
+        id=row.integer(0);
+    }
+    throw std::runtime_error("原曲との関連付けを読み込めません。");
+}
+Json Store::range(int64_t id) {
+    std::lock_guard lock(mutex_);
+    auto [original,shift]=rangeOrigin(id);
+    Statement row(db_,"SELECT r.data FROM song_range r JOIN tracks t ON r.track=t.id AND t.modified=r.modified AND t.bytes=r.bytes WHERE r.track=?");
+    row.bind(1,original);
+    if(!row.row())return nullptr;
+    return {{"range",Json::parse(row.text(0))},{"shift",shift},{"original",original}};
+}
+Json Store::rangeByHash(std::string_view hash) {
+    if(hash.empty())return nullptr;
+    std::lock_guard lock(mutex_);
+    Statement row(db_,"SELECT r.data FROM song_range r JOIN tracks t ON r.track=t.id AND t.modified=r.modified AND t.bytes=r.bytes WHERE r.audio_hash=? ORDER BY r.track LIMIT 1");
+    row.bind(1,hash);
+    return row.row()?Json::parse(row.text(0)):Json(nullptr);
+}
+Json Store::sharedRange(std::string_view hash) {
+    std::lock_guard lock(mutex_);
+    Statement row(db_,"SELECT data FROM range_catalog WHERE audio_hash=?");
+    row.bind(1,hash);
+    return row.row()?Json::parse(row.text(0)):Json(nullptr);
+}
+void Store::importRanges(const Json& data) {
+    std::lock_guard lock(mutex_);
+    auto values=data.is_array()?data:Json::array({data});
+    exec("BEGIN IMMEDIATE");
+    try {
+        for(auto& item:values) {
+            auto hash=item.at("audioHash").get<std::string>();
+            if(hash.size()!=64 || hash.find_first_not_of("0123456789abcdef")!=std::string::npos ||
+               item.value("schema",0)!=1)throw std::runtime_error("音域JSONの形式を確認してください。");
+            for(auto field:{"low","high","mainLow","mainHigh","chestHigh","falsettoHigh"})
+                if(item.contains(field)&&(!item[field].is_number_integer() || item[field].get<int>()<0 || item[field].get<int>()>127))
+                    throw std::runtime_error("MIDIノート番号を確認してください。");
+            int low=item.at("low").get<int>(),high=item.at("high").get<int>();
+            int a=item.value("mainLow",low),b=item.value("mainHigh",high);
+            if(low>high||a<low||b>high||a>b)throw std::runtime_error("音域の順序を確認してください。");
+            for(auto field:{"chestHigh","falsettoHigh"})
+                if(item.contains(field)&&(item[field].get<int>()<low || item[field].get<int>()>high))
+                    throw std::runtime_error("地声・裏声の最高音は音域内で指定してください。");
+            Statement row(db_,"INSERT OR REPLACE INTO range_catalog VALUES(?,?)");
+            row.bind(1,hash).bind(2,item.dump()).row();
+        }
+        exec("COMMIT");
+    }catch(...){exec("ROLLBACK");throw;}
+}
+bool Store::saveRange(int64_t id,const Json& data,const Job* job,const Track* source) {
+    std::lock_guard lock(mutex_);
+    auto [original,shift]=rangeOrigin(id);
+    if(job && (original!=id || !active(*job)))return false;
+    auto track=this->track(original);
+    if(!track || (source && (source->modified!=track->modified || source->bytes!=track->bytes)))return false;
+    auto copy=data;
+    for(auto key:{"low","high","mainLow","mainHigh","chestHigh","falsettoHigh"}) {
+        if(!copy.contains(key) || copy[key].is_null())continue;
+        if(!copy[key].is_number_integer())throw std::runtime_error("音名はMIDIノート番号で指定してください。");
+        int note=copy[key].get<int>()-shift;
+        if(note<0 || note>127)throw std::runtime_error("音域がMIDIの範囲外です。");
+        copy[key]=note;
+    }
+    int low=copy.at("low").get<int>(), high=copy.at("high").get<int>();
+    int a=copy.value("mainLow",low), b=copy.value("mainHigh",high);
+    if(low>high || a<low || b>high || a>b || copy.value("schema",0)!=1)
+        throw std::runtime_error("音域の順序または形式が正しくありません。");
+    for(auto key:{"chestHigh","falsettoHigh"})
+        if(copy.contains(key) && !copy[key].is_null() && (copy[key].get<int>()<low || copy[key].get<int>()>high))
+            throw std::runtime_error("地声・裏声の最高音は音域内で指定してください。");
+    auto hash=copy.value("audioHash",std::string{});
+    if(shift!=0) {
+        copy.erase("histogramMs");
+        copy["audioHash"]="";
+        hash.clear();
+    }
+    Statement row(db_,"INSERT OR REPLACE INTO song_range VALUES(?,?,?,?,?)");
+    row.bind(1,original).bind(2,track->modified).bind(3,track->bytes).bind(4,hash).bind(5,copy.dump()).row();
+    return true;
+}
+void Store::linkPitch(const Track& parent,const Track& derived,int64_t child,int semitones) {
+    if(parent.id==child)return;
+    std::lock_guard lock(mutex_);
+    Statement row(db_,"INSERT OR REPLACE INTO pitch_lineage VALUES(?,?,?,?,?,?,?,?)");
+    row.bind(1,child).bind(2,derived.modified).bind(3,derived.bytes).bind(4,parent.id)
+       .bind(5,parent.modified).bind(6,parent.bytes).bind(7,(int64_t)semitones)
+       .bind(8,(int64_t)(parent.duration>0 && (derived.codec=="flac" || derived.codec.starts_with("pcm_")) && std::abs(derived.duration-parent.duration)<=.035)).row();
+}
+Json Store::trackLyrics(const Track& track) {
+    std::lock_guard lock(mutex_);
+    auto source=track;
+    for(int depth=0;depth<64;++depth) {
+        Statement row(db_,"SELECT data FROM track_lyrics WHERE track=? AND modified=? AND bytes=?");
+        row.bind(1,source.id).bind(2,source.modified).bind(3,source.bytes);
+        if(row.row())return Json::parse(row.text(0));
+        if(!source.lyrics.empty())return {{"synced",source.lyrics},{"plain",""},{"offsetMs",0},{"source","音源・ローカルファイル"}};
+        Statement parent(db_,"SELECT p.parent FROM pitch_lineage p JOIN tracks s ON s.id=p.parent AND s.modified=p.parent_modified AND s.bytes=p.parent_bytes WHERE p.child=? AND p.child_modified=? AND p.child_bytes=? AND p.lyrics_compatible=1");
+        parent.bind(1,source.id).bind(2,source.modified).bind(3,source.bytes);
+        if(!parent.row())break;
+        auto next=this->track(parent.integer(0));
+        if(!next)break;
+        source=*next;
+    }
+    return {{"synced",""},{"plain",""},{"offsetMs",0},{"source",""}};
+}
+void Store::saveLyrics(int64_t id,const Json& lyrics) {
+    std::lock_guard lock(mutex_);
+    auto track=this->track(id);
+    if(!track)throw std::runtime_error("曲が見つかりません。");
+    if(lyrics.dump().size()>1024*1024 || std::abs(lyrics.value("offsetMs",0LL))>30000)
+        throw std::runtime_error("歌詞のサイズまたは時間調整が範囲外です。");
+    Statement row(db_,"INSERT OR REPLACE INTO track_lyrics VALUES(?,?,?,?)");
+    row.bind(1,id).bind(2,track->modified).bind(3,track->bytes).bind(4,lyrics.dump()).row();
 }
 void Store::favorite(int64_t id, bool value) {
     std::lock_guard lock(mutex_);

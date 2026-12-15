@@ -1,5 +1,6 @@
 """Exercise the same C ABI that the WinUI application uses, with an isolated SQLite profile."""
 import ctypes
+import sys
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ from verify_audio import make_fixture
 
 
 WINDOWS = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(WINDOWS.parent/"scripts"))
+from range_fixture import generate
 
 
 @contextmanager
@@ -56,10 +59,57 @@ def completed(call, kind, count=1):
     return done if len(done) >= count else None
 
 
+def range_checks(call, root):
+    tracks = {}
+    for mode in ("vocal", "mixed", "sides"):
+        path = root/f"range-{mode}.wav"
+        generate(path, mode)
+        tracks[mode] = path
+    call("import", paths=[str(path) for path in tracks.values()])
+    wait_for(lambda: len(call("tracks",query="range-"))==3)
+    ids={mode:call("tracks",query=f"range-{mode}")[0]["id"] for mode in tracks}
+    mixed=ids["mixed"]
+    for mode in ("vocal","mixed","sides"):
+        begin=time.monotonic()
+        call("rangeEnqueue",ids=[ids[mode]],isolated=mode=="vocal")
+        job=wait_for(lambda: next((j for j in call("jobs") if j["kind"]=="range" and j["input"]==str(tracks[mode])
+                                    and j["state"] in ("complete","failed")),None))
+        if mode=="sides":
+            assert job["state"]=="failed" and call("range",id=ids[mode]) is None,job
+        else:
+            result=call("range",id=ids[mode])["range"]
+            assert (result["low"],result["high"])==(57,75),result
+            assert result["confidence"] <= (.55 if mode=="mixed" else .95)
+        print(f"Range {mode}: {time.monotonic()-begin:.2f}s")
+    cached=call("range",id=mixed)["range"]
+    assert call("rangeEnqueue",ids=[mixed])==0
+    catalog_path=root/"range.json"
+    original=tracks["mixed"]
+    copy=root/"duplicate.wav"
+    copy.write_bytes(original.read_bytes()+b"\x00\x00")
+    hand= dict(cached,source="fixture catalogue",audioHash=hashlib.sha256(copy.read_bytes()).hexdigest())
+    catalog_path.write_text(json.dumps(hand),encoding="utf-8")
+    call("rangeImport",path=str(catalog_path))
+    call("import",paths=[str(copy)])
+    duplicate=wait_for(lambda: call("tracks",query="duplicate"))[0]["id"]
+    call("rangeEnqueue",ids=[duplicate],lookup=True)
+    assert wait_for(lambda:call("range",id=duplicate))["range"]["source"]=="fixture catalogue"
+    call("lyricSave",id=mixed,document={"plain":"自作の通常歌詞","synced":"[00:01.00]自作の同期歌詞","offsetMs":250,"source":"fixture"})
+    assert call("lyrics",id=mixed)==[{"seconds":1.25,"text":"自作の同期歌詞"}]
+    assert call("lyrics",id=mixed,plain=True)==[{"seconds":-1.0,"text":"自作の通常歌詞"}]
+    call("pitch",path=str(original),title="range shift",options={"semitones":-3,"format":"flac","formants":True})
+    derived=wait_for(lambda:call("tracks",query="range shift"))[0]["id"]
+    rr=wait_for(lambda:call("range",id=derived))
+    assert rr["original"]==mixed and rr["shift"]==-3 and rr["range"]["low"]==57
+    assert call("lyrics",id=derived)==call("lyrics",id=mixed)
+    assert hashlib.sha256(original.read_bytes()).hexdigest()==cached["audioHash"]
+
+
 def main():
     parser = ArgumentParser()
     parser.add_argument("--build", type=pathlib.Path, default=WINDOWS/"out/msvc")
     parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--range", action="store_true")
     args = parser.parse_args()
     os.environ["TONEKEEP_TOOLS"] = str(WINDOWS/"runtime")
     dll = ctypes.CDLL(str((args.build/"ToneKeepEngine.dll").resolve()))
@@ -157,6 +207,8 @@ def main():
                 state=call("state")
                 assert state["track"]["id"]==identity and abs(state["position"]-4.5)<0.1 and not state["playing"]
                 assert [entry["index"] for entry in call("queue") if entry["current"]] == [2]
+            if args.range:
+                range_checks(call,root)
         assert hashlib.sha256(tone.read_bytes()).hexdigest()==original
         with closing(sqlite3.connect(profile/"library.db")) as database:
             assert database.execute("PRAGMA integrity_check").fetchone()[0]=="ok"

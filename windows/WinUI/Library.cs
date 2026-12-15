@@ -31,9 +31,14 @@ public sealed partial class MainWindow
         };
         return list;
     }
-    Row LibraryRow(Track track,Track[] collection) => new(track.Title,
-        string.Join("  ·  ",new[]{track.Artist,track.Album}.Where(s=>!string.IsNullOrWhiteSpace(s))),
-        track.Art,Time(track.Duration),PlayGlyph,"再生",()=>PlayFrom(track,collection),()=>TrackMenu(track,collection));
+    Row LibraryRow(Track track,Track[] collection)
+    {
+        var info=string.Join("  ·  ",new[]{track.Artist,track.Album}.Where(s=>!string.IsNullOrWhiteSpace(s)));
+        if(showRanges&&ReadRange(track) is {} range)
+            info+=(info.Length>0?"\n":"")+"音域 "+range.Span()+(range.Source.StartsWith("local-")?"（推定）":"");
+        return new Row(track.Title,info,track.Art,Time(track.Duration),PlayGlyph,"再生",
+            ()=>PlayFrom(track,collection),()=>TrackMenu(track,collection));
+    }
     void PlayFrom(Track track,Track[] collection) => Command("play",new{id=track.Id,queue=collection.Select(t=>t.Id).ToArray()});
     void Favorite(Track track)
     {
@@ -69,7 +74,8 @@ public sealed partial class MainWindow
                 Command("edit",new{id=track.Id,artPath=file.Path});Render(false);
             }
         })));
-        menu.Items.Add(MenuItem("LRC・歌詞を読み込む",()=>GuardAsync(async()=>{if(await PickLyrics(track))Render(false);})));
+        menu.Items.Add(MenuItem("歌詞の取得・編集",()=>GuardAsync(()=>OpenLyricsSettings(track))));
+        menu.Items.Add(MenuItem("音域情報",()=>GuardAsync(()=>OpenRange(track))));
         menu.Items.Add(MenuItem("エクスプローラーで表示",()=>Reveal(track.Path),"\uE838"));
         menu.Items.Add(MenuItem("ライブラリから外す",()=>GuardAsync(async()=>{
             if(await Confirm("ライブラリから外しますか？",track.Title+" はライブラリから外れます。音声ファイルは残ります。","外す")){
@@ -81,7 +87,10 @@ public sealed partial class MainWindow
     async Task<bool> PickLyrics(Track track)
     {
         if(await Picker(".lrc",".txt").PickSingleFileAsync() is not {} file)return false;
-        engine.Do("edit",new{id=track.Id,lyricsPath=file.Path});
+        var info=new FileInfo(file.Path);
+        if(info.Length>1024*1024)throw new IOException("歌詞ファイルは1MBまでです。");
+        var content=await File.ReadAllTextAsync(file.Path,new System.Text.UTF8Encoding(false,true));
+        SaveLyrics(track,new LyricDocument(content,"",0,"ローカル歌詞ファイル"));
         return true;
     }
     static void Reveal(string path)

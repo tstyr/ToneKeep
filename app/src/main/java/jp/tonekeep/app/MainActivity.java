@@ -51,6 +51,14 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final String processId = "lookup-" + UUID.randomUUID();
     private DownloadStore downloads;
+    private SongRangeUi ranges;
+    private SeekBar pitchKeySlider;
+    final ExecutorService rangeFiles=Executors.newSingleThreadExecutor();
+    void setRangeKey(int semitones){if(pitchKeySlider!=null)pitchKeySlider.setProgress(semitones+12);}
+    void rangeChanged(){
+        if(library)renderDownloads(true);
+        if(pitchMode)ranges.refresh();
+    }
     private EditText input;
     private Spinner source;
     private LinearLayout body, results, actions;
@@ -88,6 +96,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         lyricsSaved = saved;
         downloads = new DownloadStore(this);
+        ranges = new SongRangeUi(this,downloads);
         previewAudio = new PreviewAudio(this);
         if (saved != null) {
             query = saved.getString("query", ""); selectedSource = saved.getInt("source");
@@ -360,7 +369,7 @@ public final class MainActivity extends Activity {
     private void renderDownloads(boolean force) {
         List<DownloadStore.Entry> entries = downloads.recent(historyLimit);
         List<DownloadStore.Batch> batches = downloads.batches();
-        String snapshot = batches.toString() + entries + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot() + (playingEntry==null?"":playingEntry.id()) + player.isPlaying(); if (!force && snapshot.equals(librarySnapshot)) return; librarySnapshot = snapshot;
+        String snapshot = batches.toString() + entries + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot() + (playingEntry==null?"":playingEntry.id()) + player.isPlaying()+downloads.prefs.getBoolean("show_range",false); if (!force && snapshot.equals(librarySnapshot)) return; librarySnapshot = snapshot;
         results.removeAllViews();
         List<DownloadStore.Batch> activeBatches = batches.stream()
                 .filter(batch -> batch.total() >= 2 && batch.queued() + batch.running() + batch.failed() > 0)
@@ -383,7 +392,7 @@ public final class MainActivity extends Activity {
             add(results, compactButton("検索", UiIcon.Kind.SEARCH, v -> showSearch()), 0, 0);
         }
         showLibrarySection("処理中", entries, DownloadStore.Entry::active);
-        showLibrarySection("保存した音源", entries, entry -> entry.status().equals("complete"));
+        showLibrarySection("保存した音源", entries, entry -> !entry.rangeJob()&&entry.status().equals("complete"));
         showLibrarySection("中止・失敗", entries, entry -> !entry.active() && !entry.status().equals("complete"));
         int remaining = downloads.count() - entries.size();
         if (remaining > 0) add(results, button(getString(R.string.load_more_history, remaining), false,
@@ -431,7 +440,7 @@ public final class MainActivity extends Activity {
         pickers.addView(compactButton("ライブラリ", UiIcon.Kind.LIBRARY, v -> showLibrary()), new LinearLayout.LayoutParams(0, -2, 1));
         sourceCard.addView(pickers); add(body, sourceCard, 0, 8);
         TextView key = text(keyLabel(), 42, ACCENT, true); key.setGravity(Gravity.CENTER);
-        SeekBar slider = new SeekBar(this); slider.setMax(24); slider.setProgress(pitchSemitones + 12); slider.setMinHeight(dp(48));
+        SeekBar slider = new SeekBar(this); pitchKeySlider=slider; slider.setMax(24); slider.setProgress(pitchSemitones + 12); slider.setMinHeight(dp(48));
         slider.setContentDescription("キー変更。マイナス12からプラス12半音");
         Button export = button("保存", true, v -> {
             if (pitchSourceUri.isEmpty()) { toast("元の音声ファイルを選択してください。"); return; }
@@ -450,6 +459,7 @@ public final class MainActivity extends Activity {
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 pitchSemitones = value - 12; key.setText(keyLabel());
+                ranges.update(pitchSemitones);
                 export.setEnabled(!pitchSourceUri.isEmpty() && pitchSemitones != 0);
                 pitchEdited();
             }
@@ -463,6 +473,10 @@ public final class MainActivity extends Activity {
         add(body, steps, 0, 0);
         TextView unit = text("半音", 12, MUTED, false); unit.setGravity(Gravity.CENTER); add(body, unit, 0, 0);
         add(body, slider, 0, 6);
+        if(!pitchSourceUri.isEmpty()){
+            add(body,ranges.studio(pitchSourceUri,pitchSourceName),0,5);
+            ranges.update(pitchSemitones);
+        }
         android.widget.Switch formants = new android.widget.Switch(this); formants.setText(R.string.pitch_formants); formants.setTextSize(13); formants.setTextColor(MUTED); formants.setMinHeight(dp(48));
         formants.setChecked(pitchFormants); formants.setOnCheckedChangeListener((v, checked) -> { pitchFormants = checked; pitchEdited(); });
         Spinner output = new Spinner(this);
@@ -484,6 +498,7 @@ public final class MainActivity extends Activity {
     }
     private void renderPitchJobs(boolean force) {
         if (!pitchMode || results == null) return;
+        if(!pitchSourceUri.isEmpty())ranges.refresh();
         List<DownloadStore.Entry> jobs = downloads.pitchRecent(); String snapshot = jobs.toString() + lyricsUi.snapshot() + new TrackMetadata.Store(this).snapshot();
         if (!force && snapshot.equals(pitchSnapshot)) return; pitchSnapshot = snapshot; results.removeAllViews();
         if (jobs.isEmpty()) add(results, text("まだ履歴はありません", 13, MUTED, false), 0, 8);
@@ -493,6 +508,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(requestCode==SongRangeUi.IMPORT||requestCode==SongRangeUi.EXPORT){
+            if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null)ranges.file(requestCode,data.getData());
+            return;
+        }
         if (lyricsUi.result(requestCode,resultCode,data)) return;
         if (requestCode != 1067 || resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
@@ -595,6 +614,11 @@ public final class MainActivity extends Activity {
     private String keyLabel() { return pitchSemitones > 0 ? "+" + pitchSemitones : Integer.toString(pitchSemitones); }
     private void appMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("マイ音域").setOnMenuItemClickListener(item->{ranges.profile();return true;});
+        menu.getMenu().add("一覧に音域を表示").setCheckable(true).setChecked(downloads.prefs.getBoolean("show_range",false))
+                .setOnMenuItemClickListener(item->{downloads.prefs.edit().putBoolean("show_range",!item.isChecked()).apply();rangeChanged();return true;});
+        menu.getMenu().add("音域データを一括照合").setOnMenuItemClickListener(item->{ranges.batch();return true;});
+        menu.getMenu().add("共通音域JSONを読み込む").setOnMenuItemClickListener(item->{ranges.importCatalog();return true;});
         menu.getMenu().add("Wi-Fiでのみ取得").setCheckable(true).setChecked(downloads.prefs.getBoolean("wifi", false)).setOnMenuItemClickListener(item -> {
             downloads.prefs.edit().putBoolean("wifi", !item.isChecked()).apply(); return true;
         });
@@ -608,10 +632,15 @@ public final class MainActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, anchor);
         if (entry.status().equals("complete")) {
             lyricsUi.actions(menu,entry);
+            menu.getMenu().add("音域情報").setOnMenuItemClickListener(item->{
+                ranges.open(entry.contentUri(),entry.title(),key->{
+                    pitchSemitones=key;selectPitch(entry.contentUri(),entry.title());
+                });return true;
+            });
             menu.getMenu().add("キー変更").setOnMenuItemClickListener(item -> { selectPitch(entry.contentUri(), entry.title()); return true; });
             menu.getMenu().add(entry.pitchJob() ? "同じ設定で保存" : "もう一度ダウンロード").setOnMenuItemClickListener(item -> { retry(entry); return true; });
         }
-        if (!entry.pitchJob()) menu.getMenu().add("配信元を開く").setOnMenuItemClickListener(item -> { browse(entry.url()); return true; });
+        if (!entry.pitchJob() && !entry.rangeJob()) menu.getMenu().add("配信元を開く").setOnMenuItemClickListener(item -> { browse(entry.url()); return true; });
         menu.getMenu().add("詳細").setOnMenuItemClickListener(item -> { entryDetails(entry); return true; }); menu.show();
     }
     private void entryDetails(DownloadStore.Entry entry) {
@@ -636,6 +665,11 @@ public final class MainActivity extends Activity {
         if (entry.pitchJob()) artist += " · キー " + (entry.semitones()>0 ? "+" : "") + entry.semitones();
         else if (metadata != null && !metadata.album().isBlank()) artist += " · " + metadata.album();
         add(names,clipped(artist,12,MUTED,false,1),0,0);
+        if(entry.rangeJob())add(names,clipped(entry.message(),12,MUTED,false,2),2,0);
+        if(entry.status().equals("complete")&&downloads.prefs.getBoolean("show_range",false)){
+            var range=ranges.store.get(entry.contentUri());
+            if(range!=null)add(names,clipped("音域 "+range.span(0)+(range.range().optString("source").startsWith("local-")?"（推定）":""),12,MUTED,false,1),2,0);
+        }
         String state = switch (entry.status()) { case "complete" -> "保存済み"; case "queued" -> "待機中"; case "running", "publishing" -> "処理中 " + entry.progress() + "%"; case "cancelled" -> "中止"; default -> "失敗"; };
         if(!entry.status().equals("complete"))add(names,clipped(state,11,entry.status().equals("failed")?0xfff6ae91:MUTED,false,1),3,0);
         line.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
@@ -745,7 +779,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         ++generation; if (request != null) request.cancel(true); YtDlpEngine.cancel(processId);
-        worker.shutdownNow(); handler.removeCallbacksAndMessages(null);
+        worker.shutdownNow(); rangeFiles.shutdownNow(); handler.removeCallbacksAndMessages(null);
         if (lyricsUi != null) lyricsUi.close();
         if (player != null) player.close(); if (previewAudio != null) previewAudio.close(); super.onDestroy();
     }

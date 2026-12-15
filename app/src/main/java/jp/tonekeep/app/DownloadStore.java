@@ -26,6 +26,7 @@ final class DownloadStore {
                  String kind, int semitones, boolean preserveFormants, String outputFormat) {
         boolean active() { return status.equals("queued") || status.equals("running") || status.equals("publishing"); }
         boolean pitchJob() { return kind.equals("pitch"); }
+        boolean rangeJob() { return kind.equals("range"); }
     }
     record Batch(String id, String title, int total, int queued, int running, int complete, int failed, int cancelled) {
         String description() { return "全" + total + "曲 • 完了 " + complete + " • 処理中 " + running + " • 待機 " + queued + " • 失敗 " + failed + " • 中止 " + cancelled; }
@@ -103,7 +104,22 @@ final class DownloadStore {
             db.setTransactionSuccessful(); return e;
         } finally { db.endTransaction(); }
     }
+    Entry enqueueRange(String uri,String title,boolean isolated,boolean force,boolean lookup) {
+        if(!"content".equals(android.net.Uri.parse(uri).getScheme()))throw new IllegalArgumentException("端末の音源を選んでください。");
+        uri=new SongRange.Store(db).origin(uri).uri();
+        db.beginTransaction();
+        try {
+            var existing=select("url=? AND kind='range' AND "+ACTIVE,new String[]{uri},null,"1");
+            if(!existing.isEmpty())return existing.get(0);
+            Entry task=new Entry(UUID.randomUUID().toString(),title,uri,isolated?"vocal":"mix","音域", "queued",
+                    "音域取得の開始待ち",0,"","",false,"range",0,force,lookup?"lookup":"analyze");
+            db.insertOrThrow("jobs",null,values(task,UUID.randomUUID().toString(),title));
+            db.setTransactionSuccessful();
+            return task;
+        } finally {db.endTransaction();}
+    }
     Entry retry(Entry entry) {
+        if (entry.rangeJob()) return enqueueRange(entry.url(),entry.title(),entry.formatId().equals("vocal"),entry.preserveFormants(),entry.outputFormat().equals("lookup"));
         if (entry.pitchJob()) return enqueuePitch(entry.url(), entry.title().replaceFirst(" \\[キー [^\\]]+\\]$", ""), new PitchSettings(entry.semitones(), entry.preserveFormants(), entry.outputFormat()));
         return enqueue(track(entry), entry.formatId(), entry.quality());
     }
@@ -166,7 +182,7 @@ final class DownloadStore {
     }
     private static final class Database extends SQLiteOpenHelper {
         private final SharedPreferences previous;
-        Database(Context context) { super(context, "downloads.db", null, 6); this.previous = context.getSharedPreferences("tonekeep", Context.MODE_PRIVATE); setWriteAheadLoggingEnabled(true); }
+        Database(Context context) { super(context, "downloads.db", null, 7); this.previous = context.getSharedPreferences("tonekeep", Context.MODE_PRIVATE); setWriteAheadLoggingEnabled(true); }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE jobs (seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,title TEXT NOT NULL,url TEXT NOT NULL,format_id TEXT NOT NULL,quality TEXT NOT NULL,status TEXT NOT NULL,message TEXT NOT NULL,progress INTEGER NOT NULL,content_uri TEXT NOT NULL,filename TEXT NOT NULL,wifi INTEGER NOT NULL,batch_id TEXT NOT NULL,batch_title TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'download',semitones INTEGER NOT NULL DEFAULT 0,preserve_formants INTEGER NOT NULL DEFAULT 1,output_format TEXT NOT NULL DEFAULT 'flac')");
             db.execSQL("CREATE INDEX jobs_status ON jobs(status,seq)");
@@ -174,6 +190,7 @@ final class DownloadStore {
             db.execSQL("CREATE INDEX jobs_batch ON jobs(batch_id,status)");
             LyricsStore.createTables(db);
             TrackMetadata.Store.create(db);
+            SongRange.create(db);
             // SQLiteOpenHelper runs onCreate in a transaction: an interrupted import is retried safely.
             String old = previous.getString("ytDownloads", "[]");
             try {
@@ -199,6 +216,7 @@ final class DownloadStore {
             if (oldVersion >= 3 && oldVersion < 5) db.execSQL("ALTER TABLE lyrics_tasks ADD COLUMN input_document TEXT NOT NULL DEFAULT ''");
             if (oldVersion >= 3 && oldVersion < 5) LyricsStore.createRecognitionCache(db);
             if(oldVersion>=3&&oldVersion<6)db.execSQL("ALTER TABLE lyrics_tasks ADD COLUMN heartbeat_ms INTEGER NOT NULL DEFAULT 0");
+            if(oldVersion<7)SongRange.create(db);
         }
     }
 }

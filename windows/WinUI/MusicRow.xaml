@@ -7,7 +7,7 @@
   </Border>
   <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
    <TextBlock x:Name="Title" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-   <TextBlock x:Name="Artist" FontSize="12" Foreground="{ThemeResource QuietBrush}" TextTrimming="CharacterEllipsis"/>
+   <TextBlock x:Name="Artist" FontSize="12" MaxLines="2" Foreground="{ThemeResource QuietBrush}" TextTrimming="CharacterEllipsis"/>
   </StackPanel>
   <TextBlock x:Name="Length" Grid.Column="2" MinWidth="36" VerticalAlignment="Center" TextAlignment="Right"
              FontSize="12" Foreground="{ThemeResource QuietBrush}"/>

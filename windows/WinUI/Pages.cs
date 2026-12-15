@@ -20,10 +20,11 @@ public sealed partial class MainWindow
     ListView? lyricList;
     LyricItem[] lines=[];
     readonly Dictionary<string,Color> nowColors=new();
-    sealed class LyricItem(Lyric line) : INotifyPropertyChanged
+    sealed class LyricItem(Lyric line,double fontSize) : INotifyPropertyChanged
     {
         public Lyric Line {get;}=line;
         public string Text=>Line.Text;
+        public double FontSize=>fontSize;
         public double Opacity {get;private set;}=line.Seconds<0?1:.52;
         public event PropertyChangedEventHandler? PropertyChanged;
         public void Highlight(bool active)
@@ -49,7 +50,7 @@ public sealed partial class MainWindow
         lyricList=null;lines=[];lineIndex=-1;
         if(playback?.Track is not {} t)
             return PageGrid(Heading("再生中"),Empty(MusicGlyph,"再生中の曲はありません"));
-        if(t.Id>0)lines=engine.Get<Lyric[]>("lyrics",new{id=t.Id}).Select(line=>new LyricItem(line)).ToArray();
+        if(t.Id>0)lines=engine.Get<Lyric[]>("lyrics",new{id=t.Id,plain=plainLyrics}).Select(line=>new LyricItem(line,lyricFont)).ToArray();
 
         var artist=Stack(7);
         artist.Margin=new Thickness(2,4,2,7);
@@ -82,7 +83,7 @@ public sealed partial class MainWindow
         nowArt=Scroller(artist);
         nowArt.VerticalAlignment=VerticalAlignment.Center;
         nowLyrics=null;
-        if(lines.Length>0 && showLyric)
+        if(t.Id>0 && showLyric)
         {
             lyricList=new ListView{ItemsSource=lines,SelectionMode=ListViewSelectionMode.None,IsItemClickEnabled=true,
                 ItemTemplate=(DataTemplate)Shell.Resources["LyricTemplate"],ItemContainerStyle=StretchItems,
@@ -96,8 +97,15 @@ public sealed partial class MainWindow
             var lyricPanel=Rows(Auto,Star);
             lyricPanel.RowSpacing=10;
             lyricPanel.Margin=new Thickness(0,1,0,0);
-            SetRow(lyricPanel,Quiet("歌詞",13),0);
-            SetRow(lyricPanel,lyricList,1);
+            var options=Inline(3);
+            if(lines.Length>0)
+            {
+                options.Children.Add(IconOnly("\uE8FD",plainLyrics?"同期歌詞に切り替え":"通常歌詞に切り替え",()=>{plainLyrics=!plainLyrics;Render(false);}));
+                options.Children.Add(IconOnly(fullLyrics?"\uE73F":"\uE740",fullLyrics?"全画面を終了":"歌詞を全画面で表示",ToggleLyricsFull));
+            }
+            options.Children.Add(IconOnly("\uE713","歌詞の取得・設定",()=>GuardAsync(()=>OpenLyricsSettings(t))));
+            SetRow(lyricPanel,WithActions(Quiet("歌詞",13),options),0);
+            SetRow(lyricPanel,lines.Length>0?lyricList:ButtonFor("歌詞を追加",()=>GuardAsync(()=>OpenLyricsSettings(t))),1);
             nowLyrics=lyricPanel;
             lyricList.Loaded+=(_,_)=>{lineIndex=-1;UpdateLyrics();};
         }
@@ -175,6 +183,7 @@ public sealed partial class MainWindow
         nowStage.ColumnDefinitions.Clear();
         nowStage.RowDefinitions.Add(new RowDefinition{Height=stacked?new GridLength(1.25,GridUnitType.Star):Star});
         nowStage.ColumnDefinitions.Add(new ColumnDefinition{Width=Star});
+        if(fullLyrics && nowLyrics!=null){Grid.SetRow(nowLyrics,0);SetColumn(nowStage,nowLyrics,0);return;}
         SetColumn(nowStage,nowArt,0);
         if(nowLyrics==null)return;
         if(split)
@@ -338,7 +347,7 @@ public sealed partial class MainWindow
         {
             var status=j.State switch {"queued"=>"待機中","running"=>j.Message.Length==0?"処理中":j.Message,"publishing"=>"保存中",
                 "complete"=>"完了","failed"=>"失敗","cancelled"=>"中止",_=>j.State};
-            var kind=j.Kind switch {"pitch"=>"キー変更","import"=>"ライブラリ登録",_=>"音源保存"};
+            var kind=j.Kind switch {"pitch"=>"キー変更","import"=>"ライブラリ登録","range"=>"音域","lyrics-search"=>"歌詞検索",_=>"音源保存"};
             bool active=j.State is "queued" or "running";
             Action? action=active?()=>Command("cancel",new{id=j.Id}):
                 j.State is "failed" or "cancelled"?()=>Command("retry",new{id=j.Id}):
@@ -384,6 +393,16 @@ public sealed partial class MainWindow
         root.Children.Add(Text("ライブラリ",19,true));
         root.Children.Add(SettingRow("出力先",ButtonFor("変更",()=>GuardAsync(()=>PickFolder(true))),settings.Destination));
         root.Children.Add(SettingRow("登録済みフォルダー",ButtonFor("再スキャン",()=>{Command("rescan");Message("フォルダーを確認しています。");})));
+        root.Children.Add(Text("音域",19,true));
+        root.Children.Add(SettingRow("マイ音域",ButtonFor("編集",()=>GuardAsync(EditVoice))));
+        var rangeVisibility=new ToggleSwitch{IsOn=showRanges,OnContent="表示",OffContent="非表示"};
+        rangeVisibility.Toggled+=(_,_)=>{showRanges=rangeVisibility.IsOn;engine.Do("setting",new{key="show-range",value=showRanges?"1":"0"});};
+        root.Children.Add(SettingRow("楽曲一覧に音域を表示",rangeVisibility));
+        root.Children.Add(SettingRow("共通音域JSON",ButtonFor("読み込む",()=>GuardAsync(ImportRanges))));
+        root.Children.Add(SettingRow("未取得曲の音域データ",ButtonFor("一括照合",()=>{
+            int count=engine.Get<int>("rangeEnqueue",new{lookup=true});
+            Message($"{count} 曲を処理一覧に追加しました。");
+        })));
         root.Children.Add(Text("情報",19,true));
         root.Children.Add(SettingRow("ToneKeepについて",ButtonFor("開く",()=>GuardAsync(About))));
         return PageGrid(Heading("設定"),Scroller(root));
@@ -391,7 +410,7 @@ public sealed partial class MainWindow
     async Task About()
     {
         var items=Stack(12);
-        items.Children.Add(Text("ToneKeep Windows 0.3.0",20,true));
+        items.Children.Add(Text("ToneKeep Windows 0.4.0",20,true));
         items.Children.Add(Quiet("GPL-3.0-or-later  ·  Windows App SDK / WinUI 3"));
         items.Children.Add(Quiet("WASAPI  ·  FFmpeg / Rubber Band  ·  SQLite  ·  yt-dlp"));
         items.Children.Add(ButtonFor("yt-dlpを更新",()=>GuardAsync(async()=>{
