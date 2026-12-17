@@ -10,14 +10,17 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
+
 jobs:
   verify:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -51,6 +54,7 @@ jobs:
           path: |
             windows/out/msvc/Testing/Temporary/LastTest.log
             windows/out/audio-verification.json
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
       - name: Save unsigned Windows build
         uses: actions/upload-artifact@v4
         with:
@@ -58,15 +62,18 @@ jobs:
           path: windows/out/distribution/*
           if-no-files-found: error
           overwrite: true
-          retention-days: 14
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 3 }}
   publish:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'windows-v')
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: ToneKeep-windows-x64

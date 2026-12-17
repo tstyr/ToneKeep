@@ -4,15 +4,17 @@ on:
   push:
     branches: [main, feature/offline-ai-lyrics]
     tags: ['android-v*']
+    paths-ignore: ['windows/**', '.github/workflows/windows.yml']
   pull_request:
+    paths-ignore: ['windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
-  cancel-in-progress: true
+  group: android-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
   build:
@@ -21,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
           submodules: recursive
       - uses: actions/setup-java@v5
         with:
@@ -62,7 +65,7 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
           overwrite: true
-          retention-days: 30
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 3 }}
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -71,6 +74,7 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/reports/lint-results-debug.html
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
 
   android-device:
     runs-on: ubuntu-latest
@@ -78,6 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          persist-credentials: false
           submodules: recursive
       - name: Reserve space for Android device
         run: |
@@ -124,15 +129,19 @@ jobs:
             device-verification/
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
+          retention-days: ${{ github.ref_type == 'tag' && 7 || 1 }}
 
   publish:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'android-v')
     needs: [build, android-device]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: ToneKeep-apk-${{ github.run_number }}
